@@ -10,14 +10,29 @@ Verified in real Blender 2.79 with the factory-startup window (1350x681, 0-1000
 grid over the Blender window). The Properties editor is narrow (grid x 867..1000),
 so its tab row only shows the first few tabs until you scroll it.
 
-## Open the Material tab of the active object (Object Mode)
-1. Move the pointer to the Properties tab row (≈ 930,207) and `scroll` with
-   `dy=-2` two or three times. The tab row scrolls left; the **Material** tab
-   (sphere icon, ≈ 937,205) becomes visible between Object Data and Textures.
-   Scrolling further stops at the end; it does not hide the tab again.
-2. `click` the Material tab (≈ 937,205).
-3. Objective check: the helper's `ACTIVE:` line shows `materials=[...]` /
-   `material_info=[Name=#RRGGBB]`.
+## Open the Material tab of the active object (Object Mode) — VERIFIED ROBUST ROUTE
+Ctrl+Space does NOT reach Blender on Windows (the IME swallows it), and
+scrolling the narrow tab row is easy to get wrong. Use **Maximize Area**
+instead (verified in real Blender 2.79):
+1. Move the pointer over the Properties editor (e.g. 930,500).
+2. `key space` → type "Maximize Area" → `key return`. The Properties editor now
+   fills the window (only the Info bar stays at the top).
+3. In the maximized Properties the tab row is at grid y≈54; the **Material**
+   tab (sphere icon) is at ≈ (162,54). `click` it → `look`. Objective check:
+   the helper line `PROPERTIES TAB: MATERIAL` appears.
+4. Restore the layout: pointer over the Properties area → `key space` → type
+   "Maximize Area" → `key return`. The five editors return and the Properties
+   editor still shows the Material context (`PROPERTIES TAB: MATERIAL`).
+5. Continue with the verified narrow-panel positions below (New ≈ 934,412,
+   Diffuse bar ≈ 900,772, Hex tab ≈ 896,620, hex field ≈ 881,674, confirm at
+   ≈ 897,846).
+6. Objective check: the helper's `ACTIVE:` line shows `materials=[...]` /
+   `material_info=[Name=#RRGGBB]` and `PROPERTIES TAB: MATERIAL`.
+
+Legacy scroll route (only from the fresh startup Render context): scroll at
+(930,207) with dy=-2 exactly 2–3 times in total, then click (937,205). Every
+extra scroll shifts the icons, so do not mix many scrolls and clicks; prefer the
+Maximize Area route above.
 
 ## Give a new object a material
 0. FIRST check the helper's `ACTIVE:` line. Objects created from Add menu

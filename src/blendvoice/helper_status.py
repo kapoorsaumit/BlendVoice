@@ -143,6 +143,10 @@ def summarize(status: dict[str, Any] | None, note: str = "") -> str:
     v = status.get("view3d")
     if v:
         lines.append(f"VIEW3D: shading={v.get('shading')}; perspective={v.get('perspective')}; distance={v.get('distance')}")
+    pc = status.get("properties_context")
+    if pc:
+        extra = " (Material context is OPEN)" if str(pc).upper() == "MATERIAL" else ""
+        lines.append(f"PROPERTIES TAB: {pc}{extra}")
     cur = status.get("cursor")
     try:
         cur_off = cur is not None and any(abs(float(c)) > 1e-4 for c in cur)

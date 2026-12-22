@@ -161,12 +161,20 @@ def build_status():
                         pass
                     break
     ops = _active_operators()
+    props_context = ""  # which tab is open in the Properties editor (RENDER, MODIFIER, MATERIAL, ...)
+    for area in _safe(lambda: screen.areas, []) or []:
+        if area.type == "PROPERTIES":
+            for space in _safe(lambda: area.spaces, []) or []:
+                if space.type == "PROPERTIES":
+                    props_context = str(_safe(lambda: space.context, ""))
+                    break
     payload = {
         "schema": 1,
         "source": "blendvoice_helper",
         "pid": os.getpid(),
         "timestamp": round(time.time(), 3),
         "blender_version": _safe(lambda: bpy.app.version_string, ""),
+        "properties_context": props_context,
         "window_size": [int(_safe(lambda: window.width, 0)), int(_safe(lambda: window.height, 0))],
         "ui_scale_dpi": int(_safe(lambda: prefs.system.dpi, 0)),
         "filepath": _safe(lambda: bpy.data.filepath, ""),

@@ -109,7 +109,15 @@ def select_skills(
         sc = 2 * score_skill(s, task) + score_skill(s, recent)
         if sc > 0:
             scored.append((sc, s))
-    scored.sort(key=lambda t: (-t[0], t[1].order))
+    def name_hit(sk: Skill) -> bool:
+        tokens = [t for t in re.split(r"[-_ ]+", sk.name.lower()) if len(t) >= 3]
+        return any(
+            re.search(r"(?<![a-z0-9])" + re.escape(t.rstrip("s")) + r"s?(?![a-z0-9])", task) for t in tokens
+        )
+
+    # Higher score first; on ties prefer the skill whose own name matches the task
+    # (e.g. "star" -> stars-gears rather than a generic skill that mentions stars).
+    scored.sort(key=lambda t: (-t[0], not name_hit(t[1]), t[1].order))
     chosen: list[Skill] = []
     forced = set(force or [])
     if forced:
@@ -123,7 +131,9 @@ def select_skills(
         if s in chosen:
             continue
         size = len(s.render())
-        if chosen and used + size > budget_chars:
+        # Always allow the two best-matching skills; only the third is subject to
+        # the character budget (keeps prompts small without dropping a relevant skill).
+        if chosen and len(chosen) >= 2 and used + size > budget_chars:
             continue
         chosen.append(s)
         used += size

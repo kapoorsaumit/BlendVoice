@@ -356,6 +356,7 @@ def sample_status():
             {"type": "PROPERTIES", "x": 867, "y": 0, "width": 133, "height": 681},
         ],
         "cursor": [0.0, 0.0, 0.0],
+        "properties_context": "MATERIAL",
         "view3d": {"shading": "SOLID", "perspective": "PERSP", "distance": 14.0},
         "active_operators": [],
     }
@@ -367,6 +368,7 @@ def test_summarize_mentions_material_hex():
     assert "#E7E7E7" in out
     assert "ACTIVE: Cube [MESH]" in out
     assert "mat(#E7E7E7)" in out
+    assert "PROPERTIES TAB: MATERIAL" in out
 
 
 def test_summarize_cursor_warning():

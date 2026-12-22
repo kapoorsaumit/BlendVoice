@@ -416,6 +416,23 @@ python -m blendvoice --text "Build me a small 3D house." --record
 python -m blendvoice --check   # environment diagnostics
 ```
 
+### Web input bar (optional)
+
+`web/` is a small **shadcn-structured** Vite + React + TypeScript + Tailwind v4
+app that hosts the `GlyphMoundVoiceInput` voice input bar (canvas glyph mound,
+word particles, mic button) as BlendVoice's web input bar:
+
+- `web/src/components/ui/glyph-mound-voice-input.tsx` — the component
+- `web/src/components/ui/demo.tsx` — auto-playing demo
+- `web/src/App.tsx` — used as the input bar with `onTranscript` wired
+
+```bash
+cd web && npm install && npm run dev    # http://localhost:5173
+```
+
+See [`web/README.md`](web/README.md) for the folder layout, props, why
+`components/ui` matters to the shadcn CLI, and fresh-project setup steps.
+
 A run keeps a recording under `~/.blendvoice/runs/`: the screenshot before/after
 every action, the events JSONL and the final verification image.
 

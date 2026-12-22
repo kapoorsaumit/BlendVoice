@@ -229,6 +229,7 @@ class Agent:
         self._done_once = False
         self._last_reply_sig = ""
         self._reply_repeat = 0
+        self._reply_hist: list[str] = []
         self._issue: str | None = None
         self._recoveries = 0
         self._watch = None
@@ -342,6 +343,7 @@ class Agent:
         self._done_once = False
         self._last_reply_sig = ""
         self._reply_repeat = 0
+        self._reply_hist = []
         self._issue = None
         self._recoveries = 0
         self._failure.reset()
@@ -757,91 +759,271 @@ class Agent:
             feedback: list[str] = []
             user_lines: list[str] = []
             while True:
-                self._raise_if_stop()
-                # ---- consume user corrections / answers queued while working
-                lines = self._drain_user()
-                if lines:
-                    user_lines.extend("USER CORRECTION: " + ln for ln in lines)
-                    feedback.append("The user sent a correction; any remaining planned actions were cancelled at a safe point.")
-                    self._verify_summary = None
-                if self.turn >= self.max_turns:
-                    raise RunStopped(
-                        "stopped",
-                        f"Reached the {self.max_turns}-turn limit without a verified done. Last notes: " + (" | ".join(feedback[-3:]) or "none"),
-                    )
-                # ---- Blender must exist
-                win = self._window()
-                if win is None or win.minimized or win.client_size[0] < 200:
-                    if win is not None and win.minimized:
-                        focus_window(win.hwnd)
-                    else:
-                        self._set_state("running", "Launching Blender 2.79…")
-                        msg = self._launch_or_focus()
-                        self._event("auto_launch", msg=msg)
-                        win = self._window()
-                        if win is None or win.minimized:
-                            raise RunStopped("error", f"Blender is not available: {msg}")
-                # ---- pause before planning
-                if self._pause_flag.is_set():
-                    self._pause_gate()
-                    self._raise_if_control()
-                verifying = self._verify_summary is not None
-                if verifying:
-                    claim = self._verify_summary or ""
-                    self._verify_summary = None
-                    self._last_reply_sig = ""  # the same done reply is expected here
-                    self._reply_repeat = 0
-                    frame = self._capture(tag="verification")
-                    self._prev_frame = frame
-                    self._prev_change_sig = ""
-                    self._prev_change_desc = ""
-                    status = self._fresh_status(0.5)
-                    helper_txt = summarize(status)
-                    obs = observation_text(
-                        task=self.task,
-                        turn=min(self.turn + 1, self.max_turns),
-                        max_turns=self.max_turns,
-                        helper_summary=helper_txt,
-                        feedback=feedback,
-                        user_lines=user_lines,
-                        window_line=f"{frame.win.client_size[0]}x{frame.win.client_size[1]} client px",
-                        history_note=(
-                            f"VERIFICATION TURN. You emitted done with summary: {claim!r}. This screenshot was taken FRESH after that claim. "
-                            "Check it against the task. If the requested result is truly visible, reply ONLY with "
-                            '{"action":"done","summary":"<what you verified>"}. If anything is missing or wrong, reply with corrective actions.'
-                        ),
-                    )
-                    feedback = []
-                    user_lines = []
-                else:
-                    issue = self._issue
-                    self._issue = None
-                    recovery_note = ""
-                    if issue and self._recoveries < MAX_RECOVERIES:
-                        # Self-repair turn: send the FRESH screenshot + what went
-                        # wrong back to the model and let it diagnose and fix it.
-                        self._recoveries += 1
-                        tag = f"issue-{self._recoveries:02d}-turn-{self.turn + 1:03d}"
-                        self._event("recovery_turn", n=self._recoveries, issue=str(issue)[:500])
-                        recovery_note = (
-                            f"ISSUE RECOVERY TURN {self._recoveries}: {issue} "
-                            "A FRESH screenshot of the Blender window taken AFTER the problem is attached, together with the helper facts above. "
-                            "Look carefully at the screenshot to diagnose what actually happened, then reply with a JSON Lines batch that fixes it. "
-                            "Do NOT repeat the action that just failed - choose a different method (different coordinates, another menu or operator search, "
-                            "escape to cancel, or undo the bad step). Only emit done when the result is visibly correct."
+                try:
+                    self._raise_if_stop()
+                    # ---- consume user corrections / answers queued while working
+                    lines = self._drain_user()
+                    if lines:
+                        user_lines.extend("USER CORRECTION: " + ln for ln in lines)
+                        feedback.append("The user sent a correction; any remaining planned actions were cancelled at a safe point.")
+                        self._verify_summary = None
+                    if self.turn >= self.max_turns:
+                        raise RunStopped(
+                            "stopped",
+                            f"Reached the {self.max_turns}-turn limit without a verified done. Last notes: " + (" | ".join(feedback[-3:]) or "none"),
                         )
-                    elif issue:
-                        feedback.append("ISSUE (recovery limit reached, be careful): " + str(issue))
-                        tag = f"turn-{self.turn + 1:03d}-before"
+                    # ---- Blender must exist
+                    win = self._window()
+                    if win is None or win.minimized or win.client_size[0] < 200:
+                        if win is not None and win.minimized:
+                            focus_window(win.hwnd)
+                        else:
+                            self._set_state("running", "Launching Blender 2.79…")
+                            msg = self._launch_or_focus()
+                            self._event("auto_launch", msg=msg)
+                            win = self._window()
+                            if win is None or win.minimized:
+                                raise RunStopped("error", f"Blender is not available: {msg}")
+                    # ---- pause before planning
+                    if self._pause_flag.is_set():
+                        self._pause_gate()
+                        self._raise_if_control()
+                    verifying = self._verify_summary is not None
+                    if verifying:
+                        claim = self._verify_summary or ""
+                        self._verify_summary = None
+                        self._last_reply_sig = ""  # the same done reply is expected here
+                        self._reply_repeat = 0
+                        self._reply_hist = []
+                        frame = self._capture(tag="verification")
+                        self._prev_frame = frame
+                        self._prev_change_sig = ""
+                        self._prev_change_desc = ""
+                        status = self._fresh_status(0.5)
+                        helper_txt = summarize(status)
+                        obs = observation_text(
+                            task=self.task,
+                            turn=min(self.turn + 1, self.max_turns),
+                            max_turns=self.max_turns,
+                            helper_summary=helper_txt,
+                            feedback=feedback,
+                            user_lines=user_lines,
+                            window_line=f"{frame.win.client_size[0]}x{frame.win.client_size[1]} client px",
+                            history_note=(
+                                f"VERIFICATION TURN. You emitted done with summary: {claim!r}. This screenshot was taken FRESH after that claim. "
+                                "Check it against the task. If the requested result is truly visible, reply ONLY with "
+                                '{"action":"done","summary":"<what you verified>"}. If anything is missing or wrong, reply with corrective actions.'
+                            ),
+                        )
+                        feedback = []
+                        user_lines = []
                     else:
-                        tag = f"turn-{self.turn + 1:03d}-before"
-                    frame = self._capture(tag=tag)
-                    # ---- "no visible change" failure detection for the previous batch
-                    if self._prev_frame is not None and self._prev_change_sig:
-                        if not frame_changed(self._prev_frame.img, frame.img):
+                        issue = self._issue
+                        self._issue = None
+                        recovery_note = ""
+                        if issue and self._recoveries < MAX_RECOVERIES:
+                            # Self-repair turn: send the FRESH screenshot + what went
+                            # wrong back to the model and let it diagnose and fix it.
+                            self._recoveries += 1
+                            tag = f"issue-{self._recoveries:02d}-turn-{self.turn + 1:03d}"
+                            self._event("recovery_turn", n=self._recoveries, issue=str(issue)[:500])
+                            recovery_note = (
+                                f"ISSUE RECOVERY TURN {self._recoveries}: {issue} "
+                                "A FRESH screenshot of the Blender window taken AFTER the problem is attached, together with the helper facts above. "
+                                "Look carefully at the screenshot to diagnose what actually happened, then reply with a JSON Lines batch that fixes it. "
+                                "Do NOT repeat the action that just failed - choose a different method (different coordinates, another menu or operator search, "
+                                "escape to cancel, or undo the bad step). Only emit done when the result is visibly correct."
+                            )
+                        elif issue:
+                            feedback.append("ISSUE (recovery limit reached, be careful): " + str(issue))
+                            tag = f"turn-{self.turn + 1:03d}-before"
+                        else:
+                            tag = f"turn-{self.turn + 1:03d}-before"
+                        frame = self._capture(tag=tag)
+                        # ---- "no visible change" failure detection for the previous batch
+                        if self._prev_frame is not None and self._prev_change_sig:
+                            if not frame_changed(self._prev_frame.img, frame.img):
+                                note = self._failure.record(
+                                    "nochange:" + self._prev_change_sig,
+                                    f"No visible change after {self._prev_change_desc}.",
+                                )
+                                feedback.append(note.message)
+                                self._event("failure", key=note.key, level=note.level)
+                                if note.level >= 3:
+                                    raise RunStopped("stopped", note.message)
+                                if note.level >= 2:
+                                    self._issue = (
+                                        f"No visible change after {self._prev_change_desc} (attempt {note.level} in a row)."
+                                    )
+                        self._prev_frame = frame
+                        self._prev_change_sig = ""
+                        self._prev_change_desc = ""
+                        status = self._fresh_status(0.6)
+                        helper_txt = summarize(status)
+                        obs = observation_text(
+                            task=self.task,
+                            turn=self.turn + 1,
+                            max_turns=self.max_turns,
+                            helper_summary=helper_txt,
+                            feedback=feedback,
+                            user_lines=user_lines,
+                            window_line=f"{frame.win.client_size[0]}x{frame.win.client_size[1]} client px, image {frame.image_size[0]}x{frame.image_size[1]}, capture={frame.method}",
+                            history_note=recovery_note,
+                        )
+                        feedback = []
+                        user_lines = []
+                    self.history.append({"role": "user", "text": obs, "jpeg": frame.jpeg})
+                    skills = select_skills(self.task, self._recent_notes, self.skills, max_skills=3)
+                    system = build_system_prompt(skills, self.skills)
+                    messages = self._build_messages(system)
+                    chars, images = self._estimate_request(messages)
+                    preflight = estimate_upper_bound(chars, images, self.config.max_output_tokens)
+                    ok, why = self.budget.can_spend(preflight)
+                    if not ok:
+                        raise RunStopped("stopped", why)
+                    self.turn += 1
+                    self._set_state("running", f"Thinking… turn {self.turn}/{self.max_turns}")
+                    try:
+                        self.cb.on_turn(self.turn, self.max_turns)
+                    except Exception:
+                        pass
+                    self._event("request", turn=self.turn, chars=chars, images=images, skills=[s.name for s in skills], verifying=verifying)
+                    text = ""
+                    attempts = 0
+                    empty_retry = False
+                    while True:
+                        attempts += 1
+                        try:
+                            text = await self._call_model(
+                                messages, self.config.max_output_tokens * (2 if empty_retry else 1)
+                            )
+                            if not text.strip() and not empty_retry:
+                                # Empty content usually means the reply budget was eaten
+                                # by hidden reasoning (finish_reason=length): retry once
+                                # with double the budget instead of counting a format strike.
+                                empty_retry = True
+                                self._event("empty_reply_retry", turn=self.turn)
+                                feedback.append(
+                                    "Your previous reply was EMPTY (it spent the whole reply budget before writing JSON). "
+                                    "Reply now with ONLY the JSON Lines batch, nothing else."
+                                )
+                                continue
+                            break
+                        except ModelError as exc:
+                            self._event("model_error", message=str(exc), status=exc.status, attempt=attempts)
+                            if exc.retryable and attempts < 2:
+                                await asyncio.sleep(1.2)
+                                self._raise_if_control()
+                                continue
+                            raise RunStopped("error", f"Model request failed: {exc}") from None
+                    # ---- cost
+                    cost = self.adapter.cost(estimated_input_chars=chars, estimated_output_chars=len(text))
+                    self.last_cost = cost
+                    self.total_usd += cost.usd
+                    try:
+                        self.budget.record(cost, purpose=f"turn-{self.turn}")
+                    except Exception:
+                        pass
+                    self._emit_cost(cost)
+                    self._event("reply", turn=self.turn, text=text, cost=cost.as_dict())
+                    # ---- repeat-loop breaker: an identical reply repeated means the
+                    # model is stuck (e.g. clicking a spot that does nothing). Tell it
+                    # to change method at once; after 3 identical replies, stop.
+                    sig = " ".join((text or "").split())
+                    if sig and sig == self._last_reply_sig:
+                        self._reply_repeat += 1
+                    else:
+                        self._last_reply_sig = sig
+                        self._reply_repeat = 0
+                    if not verifying and self._reply_repeat >= 1:
+                        rnote = self._failure.record(
+                            "repeat:" + sig[:60],
+                            f"Your last {self._reply_repeat + 1} replies were IDENTICAL and produced no progress.",
+                        )
+                        self._event("failure", key=rnote.key, level=rnote.level)
+                        if rnote.level >= 3:
+                            raise RunStopped("stopped", rnote.message)
+                        self._issue = (
+                            rnote.message + " The previous identical batch was NOT executed. Diagnose from the next fresh"
+                            " screenshot why it was making no progress and choose a different action."
+                        )
+                        feedback.append(
+                            rnote.message
+                            + " Do NOT resend the same batch. Change method now: look at the new screenshot, pick different coordinates or another menu/operator search, or undo the last step."
+                        )
+                        continue
+                    # ---- cycle detector: A,B,A,B ... the same two batches alternating
+                    self._reply_hist.append(sig)
+                    if len(self._reply_hist) > 6:
+                        self._reply_hist.pop(0)
+                    if (
+                        not verifying
+                        and len(self._reply_hist) >= 4
+                        and sig
+                        and self._reply_hist[-1] == self._reply_hist[-3]
+                        and self._reply_hist[-2] == self._reply_hist[-4]
+                    ):
+                        pair_key = "cycle:" + "|".join(sorted([self._reply_hist[-2][:56], sig[:56]]))
+                        cnote = self._failure.record(
+                            pair_key,
+                            "You are repeating the same cycle of two batches and nothing is improving.",
+                        )
+                        self._event("failure", key=pair_key, level=cnote.level)
+                        if cnote.level >= 3:
+                            raise RunStopped("stopped", cnote.message)
+                        self._issue = (
+                            cnote.message
+                            + " Diagnose from the next fresh screenshot why these two batches make no progress and choose a COMPLETELY different approach."
+                        )
+                        feedback.append(cnote.message + " Do not send either of those two batches again; try a different menu, shortcut or coordinate.")
+                        continue
+                    # ---- parse
+                    parsed = parse_actions(text)
+                    if not parsed.actions:
+                        self._append_assistant(text or "(empty reply)")
+                        err = " | ".join(parsed.errors[:3]) or "empty reply"
+                        key = "format:" + err[:50]
+                        note = self._failure.record(key, f"Your reply could not be used: {err}.")
+                        msg = (
+                            "FORMAT ERROR: reply ONLY with JSON Lines, one object per line, using the allowed actions. "
+                            "Example: {\"action\": \"look\"}"
+                        )
+                        if note.level >= 2:
+                            msg += " " + note.message
+                        if note.level >= 3:
+                            raise RunStopped("stopped", note.message)
+                        if note.level >= 2:
+                            self._issue = f"Your previous reply could not be used: {err}."
+                        feedback.append(msg)
+                        self._event("failure", key=note.key, level=note.level)
+                        continue
+                    self._append_assistant(text)
+                    if parsed.errors:
+                        feedback.append("Some actions were invalid and skipped: " + " | ".join(parsed.errors[:3]))
+                    if parsed.warnings:
+                        feedback.extend("Note: " + w for w in parsed.warnings[:2])
+                    # ---- execute
+                    self._batch_feedback = []
+                    terminal: Action | None = None
+                    try:
+                        terminal = self._execute_batch(parsed.actions, frame, verifying)
+                    except CorrectionRequested:
+                        feedback.extend(self._batch_feedback)
+                        feedback.append("Correction received mid-batch: remaining actions were not executed.")
+                        self._prev_change_sig = ""
+                        self._prev_frame = None
+                        continue
+                    except RunStopped:
+                        raise
+                    feedback.extend(self._batch_feedback)
+                    # ---- did the batch visibly change anything? Compare the frame
+                    # captured BEFORE the batch with the fresh look frame AFTER it.
+                    # Small hover highlights (<0.12% of pixels) are ignored.
+                    if self._looked_after and self._batch_sig and self._frame is not None:
+                        if not frame_changed(frame.img, self._frame.img, fraction=0.0012):
                             note = self._failure.record(
-                                "nochange:" + self._prev_change_sig,
-                                f"No visible change after {self._prev_change_desc}.",
+                                "nochange:" + self._batch_sig,
+                                f"No visible change after {self._batch_desc}.",
                             )
                             feedback.append(note.message)
                             self._event("failure", key=note.key, level=note.level)
@@ -849,163 +1031,39 @@ class Agent:
                                 raise RunStopped("stopped", note.message)
                             if note.level >= 2:
                                 self._issue = (
-                                    f"No visible change after {self._prev_change_desc} (attempt {note.level} in a row)."
+                                    f"No visible change after {self._batch_desc} (attempt {note.level} in a row)."
                                 )
-                    self._prev_frame = frame
                     self._prev_change_sig = ""
                     self._prev_change_desc = ""
-                    status = self._fresh_status(0.6)
-                    helper_txt = summarize(status)
-                    obs = observation_text(
-                        task=self.task,
-                        turn=self.turn + 1,
-                        max_turns=self.max_turns,
-                        helper_summary=helper_txt,
-                        feedback=feedback,
-                        user_lines=user_lines,
-                        window_line=f"{frame.win.client_size[0]}x{frame.win.client_size[1]} client px, image {frame.image_size[0]}x{frame.image_size[1]}, capture={frame.method}",
-                        history_note=recovery_note,
-                    )
-                    feedback = []
-                    user_lines = []
-                self.history.append({"role": "user", "text": obs, "jpeg": frame.jpeg})
-                skills = select_skills(self.task, self._recent_notes, self.skills, max_skills=3)
-                system = build_system_prompt(skills, self.skills)
-                messages = self._build_messages(system)
-                chars, images = self._estimate_request(messages)
-                preflight = estimate_upper_bound(chars, images, self.config.max_output_tokens)
-                ok, why = self.budget.can_spend(preflight)
-                if not ok:
-                    raise RunStopped("stopped", why)
-                self.turn += 1
-                self._set_state("running", f"Thinking… turn {self.turn}/{self.max_turns}")
-                try:
-                    self.cb.on_turn(self.turn, self.max_turns)
-                except Exception:
-                    pass
-                self._event("request", turn=self.turn, chars=chars, images=images, skills=[s.name for s in skills], verifying=verifying)
-                text = ""
-                attempts = 0
-                empty_retry = False
-                while True:
-                    attempts += 1
-                    try:
-                        text = await self._call_model(
-                            messages, self.config.max_output_tokens * (2 if empty_retry else 1)
-                        )
-                        if not text.strip() and not empty_retry:
-                            # Empty content usually means the reply budget was eaten
-                            # by hidden reasoning (finish_reason=length): retry once
-                            # with double the budget instead of counting a format strike.
-                            empty_retry = True
-                            self._event("empty_reply_retry", turn=self.turn)
-                            feedback.append(
-                                "Your previous reply was EMPTY (it spent the whole reply budget before writing JSON). "
-                                "Reply now with ONLY the JSON Lines batch, nothing else."
-                            )
-                            continue
-                        break
-                    except ModelError as exc:
-                        self._event("model_error", message=str(exc), status=exc.status, attempt=attempts)
-                        if exc.retryable and attempts < 2:
-                            await asyncio.sleep(1.2)
-                            self._raise_if_control()
-                            continue
-                        raise RunStopped("error", f"Model request failed: {exc}") from None
-                # ---- cost
-                cost = self.adapter.cost(estimated_input_chars=chars, estimated_output_chars=len(text))
-                self.last_cost = cost
-                self.total_usd += cost.usd
-                try:
-                    self.budget.record(cost, purpose=f"turn-{self.turn}")
-                except Exception:
-                    pass
-                self._emit_cost(cost)
-                self._event("reply", turn=self.turn, text=text, cost=cost.as_dict())
-                # ---- repeat-loop breaker: an identical reply repeated means the
-                # model is stuck (e.g. clicking a spot that does nothing). Tell it
-                # to change method at once; after 3 identical replies, stop.
-                sig = " ".join((text or "").split())
-                if sig and sig == self._last_reply_sig:
-                    self._reply_repeat += 1
-                else:
-                    self._last_reply_sig = sig
-                    self._reply_repeat = 0
-                if not verifying and self._reply_repeat >= 1:
-                    rnote = self._failure.record(
-                        "repeat:" + sig[:60],
-                        f"Your last {self._reply_repeat + 1} replies were IDENTICAL and produced no progress.",
-                    )
-                    self._event("failure", key=rnote.key, level=rnote.level)
-                    if rnote.level >= 3:
-                        raise RunStopped("stopped", rnote.message)
-                    self._issue = (
-                        rnote.message + " The previous identical batch was NOT executed. Diagnose from the next fresh"
-                        " screenshot why it was making no progress and choose a different action."
-                    )
-                    feedback.append(
-                        rnote.message
-                        + " Do NOT resend the same batch. Change method now: look at the new screenshot, pick different coordinates or another menu/operator search, or undo the last step."
-                    )
-                    continue
-                # ---- parse
-                parsed = parse_actions(text)
-                if not parsed.actions:
-                    self._append_assistant(text or "(empty reply)")
-                    err = " | ".join(parsed.errors[:3]) or "empty reply"
-                    key = "format:" + err[:50]
-                    note = self._failure.record(key, f"Your reply could not be used: {err}.")
-                    msg = (
-                        "FORMAT ERROR: reply ONLY with JSON Lines, one object per line, using the allowed actions. "
-                        "Example: {\"action\": \"look\"}"
-                    )
-                    if note.level >= 2:
-                        msg += " " + note.message
-                    if note.level >= 3:
-                        raise RunStopped("stopped", note.message)
-                    if note.level >= 2:
-                        self._issue = f"Your previous reply could not be used: {err}."
-                    feedback.append(msg)
-                    self._event("failure", key=note.key, level=note.level)
-                    continue
-                self._append_assistant(text)
-                if parsed.errors:
-                    feedback.append("Some actions were invalid and skipped: " + " | ".join(parsed.errors[:3]))
-                if parsed.warnings:
-                    feedback.extend("Note: " + w for w in parsed.warnings[:2])
-                # ---- execute
-                self._batch_feedback = []
-                terminal: Action | None = None
-                try:
-                    terminal = self._execute_batch(parsed.actions, frame, verifying)
-                except CorrectionRequested:
-                    feedback.extend(self._batch_feedback)
-                    feedback.append("Correction received mid-batch: remaining actions were not executed.")
-                    self._prev_change_sig = ""
-                    self._prev_frame = None
-                    continue
-                except RunStopped:
-                    raise
-                feedback.extend(self._batch_feedback)
-                # remember what (if anything) should have changed, for next-turn detection
-                self._prev_change_sig = self._batch_sig
-                self._prev_change_desc = self._batch_desc
-                self._prev_frame = frame if not self._looked_after else self._frame
-                if terminal is not None and terminal.name == "done":
-                    summary = str(terminal.args.get("summary", "Done."))
-                    if verifying:
-                        self.final_summary = summary
-                        raise RunStopped("done", summary)
+                    self._prev_frame = self._frame if self._looked_after else frame
+                    if terminal is not None and terminal.name == "done":
+                        summary = str(terminal.args.get("summary", "Done."))
+                        if verifying:
+                            self.final_summary = summary
+                            raise RunStopped("done", summary)
 
-                    # First "done": require a fresh screenshot verification turn.
-                    self._verify_summary = summary
-                    self._done_once = True
-                    self._recent_notes += " " + summary
-                    self._transcript("assistant", f"Claimed done: {summary} — verifying with a fresh screenshot…")
-                    self._event("verify", summary=summary)
+                        # First "done": require a fresh screenshot verification turn.
+                        self._verify_summary = summary
+                        self._done_once = True
+                        self._recent_notes += " " + summary
+                        self._transcript("assistant", f"Claimed done: {summary} — verifying with a fresh screenshot…")
+                        self._event("verify", summary=summary)
+                        continue
+                    if self._stop_event.is_set():
+                        raise StopRequested(self._stop_reason or "stop requested")
+                except CorrectionRequested:
+                    # A correction arrived while thinking/streaming/pausing: re-plan from a fresh look.
+                    feedback.append("The user sent a correction; re-planning from the current screen.")
+                    self._verify_summary = None
+                    self._prev_change_sig = ""
+                    self._prev_change_desc = ""
+                    self._prev_frame = None
+                    self._reply_repeat = 0
+                    self._last_reply_sig = ""
+                    self._reply_hist = []
+                    self._issue = None
+                    self._event("correction_replan")
                     continue
-                if self._stop_event.is_set():
-                    raise StopRequested(self._stop_reason or "stop requested")
         except (StopRequested, RunStopped) as exc:
             self._finish_from_exception(exc)
         except Exception as exc:
@@ -1107,10 +1165,6 @@ class Agent:
                 self._prev_change_sig = ""
                 self._prev_change_desc = ""
                 self._looked_after = True
-                # The fresh frame already shows the effect of earlier actions;
-                # do not judge "no visible change" again on the next turn.
-                self._batch_sig = ""
-                self._batch_desc = ""
                 if action.args.get("note"):
                     self._recent_notes = (self._recent_notes + " " + str(action.args["note"]))[-3000:]
                 self._batch_feedback.append("look: fresh screenshot taken; it is attached to your next turn.")

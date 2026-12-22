@@ -26,16 +26,18 @@ step below says "select all": `key space` → type "Deselect All" → `key retur
 then `key a`. NEVER use Alt+A in 2.79: Alt+A is Play Animation and starts
 timeline playback; if playback starts, press `escape` to stop it.
 
-## READ FIRST: colours with the Material tab (verified in real 2.79)
-Colours are assigned to the ACTIVE object right after each part is finished.
-With the default 1350x681 Blender window (0-1000 grid):
-1. Move the pointer to the Properties tab row (≈ 930,207) and `scroll` down
-   (`dy=-2`) two or three times ONCE: the tab row scrolls left and the Material
-   tab becomes visible (it stays visible for the rest of the session).
-2. `click` the **Material** tab (sphere icon, ≈ 937,205), `wait_until_changed`.
-3. Only if the object is NEW (helper `materials=[]`): `click` **New**
-   (≈ 934,412), `wait_until_changed`. The startup Cube already has a material —
-   do NOT click New there (that position is then the unlink X).
+## READ FIRST: colours — get to the Material tab the robust way (verified in real 2.79)
+1. Move the pointer over the Properties editor (≈ 930,500) → `key space` → type
+   "Maximize Area" → `key return` → `look`. Properties now fills the window.
+2. `click` the sphere **Material** tab at ≈ (162,54) → `look`; the helper shows
+   `PROPERTIES TAB: MATERIAL`.
+3. Restore the layout: pointer over the Properties area → `key space` → type
+   "Maximize Area" → `key return` → `look` (the five editors are back and the
+   Material context stays open).
+4. In the restored narrow panel: only if the object is NEW (helper
+   `materials=[]`): `click` **New** (≈ 934,412), `wait_until_changed`. The
+   startup Cube already has a material — do NOT click New there (that position
+   is then the unlink X).
 4. `click` the **Diffuse** colour bar (≈ 900,772), `wait_until_changed` →
    colour picker popup opens.
 5. `click` **Hex** (≈ 896,620), `wait_until_changed` → the button row becomes a
