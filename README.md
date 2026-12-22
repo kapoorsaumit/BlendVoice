@@ -374,7 +374,13 @@ $env:BLENDVOICE_ADAPTER   = "generic"
 $env:BLENDVOICE_BASE_URL  = "https://tokenharbor.ai"
 $env:BLENDVOICE_MODEL     = "deepseek-flash"      # auto-mapped to deepseek-v4.1-flash:free (free allowance) on this host
 $env:BLENDVOICE_API_KEY   = "thk_live_..."
+$env:BLENDVOICE_FALLBACK_MODEL = "deepseek-v4.1-flash"   # optional: auto-switch if the free allowance is used up (paid, needs balance)
 ```
+
+When the gateway returns **429** (the weekly free allowance is used up) or
+**402** (no plan / wallet balance), BlendVoice shows a short message with the
+reset time instead of retrying uselessly; with `BLENDVOICE_FALLBACK_MODEL` set
+it automatically continues on that model (billed with the paid rate card).
 
 On Token Harbor the default `:free` variant runs against the account's **free
 allowance** (billed $0). To use the paid, lower-latency variants instead, set

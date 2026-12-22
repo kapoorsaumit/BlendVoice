@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import AsyncIterator
@@ -52,6 +53,31 @@ def _sanitize(text: str, key: str | None) -> str:
     if key:
         text = text.replace(key, "[redacted]")
     return " ".join(text.split())[:400]
+
+
+def friendly_http_error(status: int, raw: str, model: str) -> tuple[str, bool]:
+    """Turn a gateway HTTP error into a short actionable message + retryable flag.
+
+    Token Harbor 429 (free allowance used up) and 402 (no plan / wallet) are not
+    worth retrying in 1 second; explain the fix (reset time, top-up, or an
+    optional BLENDVOICE_FALLBACK_MODEL)."""
+    low = (raw or "").lower()
+    if status == 429 and "allowance" in low:
+        m = re.search(r"next rolling 7-day period starts on ([^.\n]+)", raw or "", re.I)
+        when = f" It resets on {m.group(1).strip()}." if m else ""
+        return (
+            f"Token Harbor: the free allowance for {model} is used up (HTTP 429).{when} "
+            "Wait for the reset, top up, or set BLENDVOICE_FALLBACK_MODEL (for example deepseek-v4.1-flash) to switch models automatically.",
+            False,
+        )
+    if status == 402:
+        return (
+            f"Token Harbor: {model} needs wallet balance or an active plan (HTTP 402). "
+            "Top up at tokenharbor.ai/dashboard, use the free model (deepseek-flash), or start a Pass on the account that owns this key.",
+            False,
+        )
+    retry = status in (429, 500, 502, 503, 504)
+    return f"Model API HTTP {status}: {raw}", retry
 
 
 class VisionAdapter:
@@ -124,13 +150,10 @@ class VisionAdapter:
                         msg = (obj.get("error") or {}).get("message") or body
                     except Exception:
                         pass
-                    retry = resp.status_code in (429, 500, 502, 503, 504)
-                    log.warning("model HTTP %s: %s", resp.status_code, _sanitize(str(msg), self._key))
-                    raise ModelError(
-                        f"DeepSeek API HTTP {resp.status_code}: {_sanitize(str(msg), self._key)}",
-                        status=resp.status_code,
-                        retryable=retry,
-                    )
+                    clean = _sanitize(str(msg), self._key)
+                    log.warning("model HTTP %s: %s", resp.status_code, clean)
+                    friendly, retry = friendly_http_error(resp.status_code, clean, self.model)
+                    raise ModelError(friendly, status=resp.status_code, retryable=retry)
                 async for line in resp.aiter_lines():
                     if cancel_event is not None and cancel_event.is_set():
                         raise asyncio.CancelledError()

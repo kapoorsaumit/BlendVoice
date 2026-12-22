@@ -32,7 +32,7 @@ from .helper_status import read_status, summarize
 from .input_ctl import FocusLost, InputBlocked, InputController, StopRequested
 from .logs import get_logger
 from .model_adapter import Cost, ModelError, VisionAdapter, create_adapter, user_content
-from .pricing import DailyBudget, estimate_upper_bound
+from .pricing import DailyBudget, estimate_upper_bound, TOKENHARBOR_FLASH, TOKENHARBOR_FREE
 from .prompt import build_system_prompt, observation_text
 from .safety import GateContext, check_action
 from .skills import Skill, load_skills, select_skills
@@ -232,6 +232,7 @@ class Agent:
         self._reply_hist: list[str] = []
         self._issue: str | None = None
         self._recoveries = 0
+        self._fallback_used = False
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -346,6 +347,7 @@ class Agent:
         self._reply_hist = []
         self._issue = None
         self._recoveries = 0
+        self._fallback_used = False
         self._failure.reset()
         self._record_count = 0
 
@@ -911,6 +913,24 @@ class Agent:
                             break
                         except ModelError as exc:
                             self._event("model_error", message=str(exc), status=exc.status, attempt=attempts)
+                            fb = (self.config.fallback_model or "").strip()
+                            if (
+                                exc.status in (402, 429)
+                                and fb
+                                and not self._fallback_used
+                                and fb != getattr(self.adapter, "model", "")
+                            ):
+                                # Opt-in fallback (BLENDVOICE_FALLBACK_MODEL): e.g. the free
+                                # allowance is used up -> continue on the paid model id.
+                                old = getattr(self.adapter, "model", "")
+                                self.adapter.model = fb
+                                if "tokenharbor.ai" in str(getattr(self.adapter, "base_url", "") or ""):
+                                    self.adapter.price = TOKENHARBOR_FREE if fb.endswith(":free") else TOKENHARBOR_FLASH
+                                self._fallback_used = True
+                                self._event("model_fallback", old=old, new=fb, status=exc.status)
+                                self._transcript("system", f"Model {old} unavailable ({exc.status}) — switched to fallback model {fb}.")
+                                attempts = max(0, attempts - 1)
+                                continue
                             if exc.retryable and attempts < 2:
                                 await asyncio.sleep(1.2)
                                 self._raise_if_control()

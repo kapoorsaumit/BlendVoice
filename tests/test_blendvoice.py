@@ -556,6 +556,32 @@ def test_local_log_file(tmp_path, monkeypatch):
         h.close()
 
 
+def test_friendly_http_errors():
+    from blendvoice.model_adapter import friendly_http_error
+
+    m, retry = friendly_http_error(
+        429,
+        "You've used this period's free allowance. Your next rolling 7-day period starts on 29 Dec 2026 at 14:28 UTC. Use the paid model.",
+        "deepseek-v4.1-flash:free",
+    )
+    assert retry is False
+    assert "allowance" in m.lower() and "29 Dec 2026 at 14:28 UTC" in m
+    assert "BLENDVOICE_FALLBACK_MODEL" in m
+    m, retry = friendly_http_error(402, "No active plan was found on this account and the wallet balance can't cover this model", "deepseek-v4.1-flash")
+    assert retry is False and "wallet" in m.lower()
+    m, retry = friendly_http_error(503, "upstream unavailable", "m")
+    assert retry is True
+
+
+def test_config_fallback_model_env(monkeypatch):
+    from blendvoice.config import Config
+
+    monkeypatch.setenv("BLENDVOICE_FALLBACK_MODEL", "deepseek-v4.1-flash")
+    assert Config().fallback_model == "deepseek-v4.1-flash"
+    monkeypatch.delenv("BLENDVOICE_FALLBACK_MODEL", raising=False)
+    assert Config().fallback_model == ""
+
+
 def test_stream_requires_key():
     ad = MA.VisionAdapter("m", None, "https://host")
     import asyncio

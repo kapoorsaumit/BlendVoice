@@ -28,6 +28,7 @@ def _env_int(name: str, default: int) -> int:
 @dataclass
 class Config:
     model: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_MODEL", "deepseek-flash"))
+    fallback_model: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_FALLBACK_MODEL", "").strip())
     base_url: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_BASE_URL", "https://api.deepseek.com").rstrip("/"))
     adapter: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_ADAPTER", "deepseek"))
     daily_cap_usd: float = field(default_factory=lambda: _env_float("BLENDVOICE_DAILY_CAP", 1.0))

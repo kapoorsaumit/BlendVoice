@@ -159,6 +159,7 @@ def run_check(config: Config) -> int:
 
         _ad = create_adapter(config)
         print(f"resolved model: {_ad.model} | price card: {_ad.price.name} | thinking_off={getattr(_ad, 'thinking_off', False)}")
+        print(f"fallback model: {config.fallback_model or '(none; set BLENDVOICE_FALLBACK_MODEL to auto-switch on HTTP 402/429)'}")
     except Exception as exc:
         print(f"resolved model: error {exc}")
     print(f"push-to-talk: {config.ptt_key}")
