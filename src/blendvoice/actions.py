@@ -286,6 +286,22 @@ def validate_action(name: str, raw: dict[str, Any]) -> Action:
     raise ValueError(f"unhandled action {name!r}")  # pragma: no cover
 
 
+import re
+
+_SPECIAL_TOKEN_RE = re.compile(r"<[\uff5c|][^<>]*>")
+
+
+def sanitize_model_text(text: str) -> str:
+    """Strip leaked special/tool-call tokens from a model reply.
+
+    DeepSeek gateways occasionally leak internal markup such as
+    ``<｜DSML｜ calls>`` into the content text. Those spans are not JSON
+    actions; remove them so the JSON that follows can be parsed.
+    """
+    text = _SPECIAL_TOKEN_RE.sub("", text or "")
+    return text.strip()
+
+
 def _json_objects(text: str) -> list[Any]:
     """Extract JSON values from model text: whole text, fenced blocks, lines,
     or objects embedded in prose (balanced braces, string-aware)."""

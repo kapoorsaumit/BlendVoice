@@ -25,7 +25,7 @@ from typing import Any, Callable
 
 from PIL import ImageChops
 
-from .actions import Action, ActionParseError, ParsedBatch, flatten_sequence, parse_actions
+from .actions import Action, ActionParseError, ParsedBatch, flatten_sequence, parse_actions, sanitize_model_text
 from .config import HELPER_SCRIPT, Config
 from .coords import FrameGeometry, norm_to_screen
 from .helper_status import read_status, summarize
@@ -211,6 +211,8 @@ class Agent:
         self._failure = FailureTracker()
         self._verify_summary: str | None = None
         self._done_once = False
+        self._last_reply_sig = ""
+        self._reply_repeat = 0
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -299,6 +301,8 @@ class Agent:
         self._prev_change_desc = ""
         self._verify_summary = None
         self._done_once = False
+        self._last_reply_sig = ""
+        self._reply_repeat = 0
         self._failure.reset()
         self._record_count = 0
 
@@ -622,7 +626,7 @@ class Agent:
                 if self._correction_event.is_set() and self._pending_user:
                     raise CorrectionRequested()
                 parts.append(chunk)
-            return "".join(parts)
+            return sanitize_model_text("".join(parts))
         except asyncio.CancelledError:
             if self._stop_event.is_set():
                 raise StopRequested(self._stop_reason or "stop requested") from None
@@ -652,7 +656,7 @@ class Agent:
         """system + trimmed history. Only the newest 3 screenshots are kept."""
         entries = self.history
         # Keep the first task entry plus as much recent text as fits ~20k chars.
-        budget = 20000
+        budget = 12000
         kept_rev: list[int] = []
         used = len(entries[0]["text"]) if entries else 0
         for i in range(len(entries) - 1, 0, -1):
@@ -813,10 +817,24 @@ class Agent:
                 self._event("request", turn=self.turn, chars=chars, images=images, skills=[s.name for s in skills], verifying=verifying)
                 text = ""
                 attempts = 0
+                empty_retry = False
                 while True:
                     attempts += 1
                     try:
-                        text = await self._call_model(messages, self.config.max_output_tokens)
+                        text = await self._call_model(
+                            messages, self.config.max_output_tokens * (2 if empty_retry else 1)
+                        )
+                        if not text.strip() and not empty_retry:
+                            # Empty content usually means the reply budget was eaten
+                            # by hidden reasoning (finish_reason=length): retry once
+                            # with double the budget instead of counting a format strike.
+                            empty_retry = True
+                            self._event("empty_reply_retry", turn=self.turn)
+                            feedback.append(
+                                "Your previous reply was EMPTY (it spent the whole reply budget before writing JSON). "
+                                "Reply now with ONLY the JSON Lines batch, nothing else."
+                            )
+                            continue
                         break
                     except ModelError as exc:
                         self._event("model_error", message=str(exc), status=exc.status, attempt=attempts)
@@ -835,6 +853,28 @@ class Agent:
                     pass
                 self._emit_cost(cost)
                 self._event("reply", turn=self.turn, text=text, cost=cost.as_dict())
+                # ---- repeat-loop breaker: an identical reply repeated means the
+                # model is stuck (e.g. clicking a spot that does nothing). Tell it
+                # to change method at once; after 3 identical replies, stop.
+                sig = " ".join((text or "").split())
+                if sig and sig == self._last_reply_sig:
+                    self._reply_repeat += 1
+                else:
+                    self._last_reply_sig = sig
+                    self._reply_repeat = 0
+                if self._reply_repeat >= 1:
+                    rnote = self._failure.record(
+                        "repeat:" + sig[:60],
+                        f"Your last {self._reply_repeat + 1} replies were IDENTICAL and produced no progress.",
+                    )
+                    self._event("failure", key=rnote.key, level=rnote.level)
+                    if rnote.level >= 3:
+                        raise RunStopped("stopped", rnote.message)
+                    feedback.append(
+                        rnote.message
+                        + " Do NOT resend the same batch. Change method now: look at the new screenshot, pick different coordinates or another menu/operator search, or undo the last step."
+                    )
+                    continue
                 # ---- parse
                 parsed = parse_actions(text)
                 if not parsed.actions:

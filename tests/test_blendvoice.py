@@ -506,6 +506,38 @@ def test_cost_estimated_when_no_usage():
     assert c.usd > 0
 
 
+def test_sanitize_model_text_strips_leaked_markup():
+    raw = '<\uff5cDSML\uff5c calls>\n<\uff5cDSML\uff5c invoke name="action">drag","x1":1\n{"action":"look","note":"ok"}'
+    cleaned = A.sanitize_model_text(raw)
+    assert "DSML" not in cleaned
+    batch = A.parse_actions(cleaned)
+    assert [a.name for a in batch.actions] == ["look"]
+    assert A.sanitize_model_text("  hi  ") == "hi"
+
+
+def test_tokenharbor_thinking_disabled_in_payload(monkeypatch):
+    from blendvoice.config import Config
+
+    monkeypatch.setenv("BLENDVOICE_API_KEY", "thk_xxx")
+    ad = MA.create_adapter(Config(base_url="https://tokenharbor.ai", model="deepseek-flash", adapter="generic"))
+    p = ad.payload([{"role": "user", "content": "hi"}], 700)
+    assert p["thinking"] == {"type": "disabled"}
+    # a different generic gateway is left untouched
+    ad2 = MA.create_adapter(Config(base_url="https://other.example.com", model="m", adapter="generic"))
+    assert "thinking" not in ad2.payload([{"role": "user", "content": "hi"}], 700)
+
+
+def test_ptt_combo_parsing():
+    from blendvoice.ui import ptt_vks, ptt_label
+
+    assert ptt_vks("Alt+Space") == [0x12, 0x20]
+    assert ptt_vks("ctrl + space") == [0x11, 0x20]
+    assert ptt_vks("F8") == [0x77]
+    assert ptt_vks("banana") == [0x77]  # safe fallback
+    assert ptt_label("alt+space") == "Alt+Space"
+    assert ptt_label("f8") == "f8"
+
+
 def test_stream_requires_key():
     ad = MA.VisionAdapter("m", None, "https://host")
     import asyncio

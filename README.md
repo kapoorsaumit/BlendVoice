@@ -341,7 +341,7 @@ cost $0.00). Voice (mic) end-to-end still pending a microphone test.
 
 - [x] **Base:** fork Freefall (MIT, pinned), audit, open Blender, add a cube, stop mid-action
 - [x] **Control:** shortcuts, typed numbers, operators, materials — star verified in real 2.79
-- [ ] **Voice:** push-to-talk, corrections, pause, takeover *(mic test pending; typed live end-to-end verified via the free Token Harbor tier)*
+- [ ] **Voice:** push-to-talk, corrections, pause, takeover *(mic test pending; typed live end-to-end verified via the free Token Harbor tier; Alt+Space PTT inactive-window note: Windows may show its window menu on Alt+Space — set `BLENDVOICE_PTT_KEY=F8` to use F8 instead)*
 - [x] **Range:** house, island map, star/gear recipes with materials
 - [x] **Hardening:** unit tests (47), stop-mid-action gate, recordings, one-command start
 
@@ -395,9 +395,19 @@ $env:BLENDVOICE_BLENDER_EXE = "C:\path\to\blender-2.79-windows64\blender.exe"
 ```
 
 or double-click `start.bat`. It checks dependencies, prints diagnostics, and
-opens the **always-on-top chat overlay** (top-right of the screen): your words
-appear on the left as you speak or type, and BlendVoice types its replies out
-on the screen (hold <kbd>F8</kbd> to talk, <kbd>Esc</kbd><kbd>Esc</kbd> to stop).
+opens a **small always-on-top pill** at the top-centre of the screen: state dot
++ word, today's spend, and a one-line subtitle where BlendVoice types its
+replies out on screen. The pill **glows softly** while listening (red), working
+(blue) or done (green). **Click the pill** to expand the chat feed, typed input
+and Pause/Stop/Speak; click again to fold it back. A small ring **halo follows
+the cursor** while BlendVoice is driving Blender so you can always tell it is
+active. Hold **Alt+Space** to talk (release to send) and press
+<kbd>Esc</kbd><kbd>Esc</kbd> to stop.
+
+Speed: model calls run with DeepSeek thinking disabled (the free model otherwise
+burns the whole reply budget on hidden reasoning), only the newest 2 screenshots
+are kept in context, and an identical reply repeated 3 times stops the run early
+instead of spinning.
 
 Headless one-shot (good for a first check without the mic):
 

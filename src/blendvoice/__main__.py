@@ -154,6 +154,14 @@ def run_check(config: Config) -> int:
     print(f"platform: {platform.platform()}")
     print(f"model: {config.model} via adapter={config.adapter} base_url={config.base_url}")
     print(f"pricing: {DEEPSEEK_FLASH.name} ({DEEPSEEK_FLASH.served_version}); peak now: {DEEPSEEK_FLASH.is_peak()}")
+    try:
+        from .model_adapter import create_adapter
+
+        _ad = create_adapter(config)
+        print(f"resolved model: {_ad.model} | price card: {_ad.price.name} | thinking_off={getattr(_ad, 'thinking_off', False)}")
+    except Exception as exc:
+        print(f"resolved model: error {exc}")
+    print(f"push-to-talk: {config.ptt_key}")
     key = config.api_key()
     print(f"DEEPSEEK_API_KEY present: {bool(os.environ.get('DEEPSEEK_API_KEY'))}; key source: {config.key_source() or 'none'}")
     if not key:
@@ -215,7 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--base-url", default=None, help="OpenAI-compatible base URL (generic adapter needs BLENDVOICE_API_KEY)")
     p.add_argument("--blender-exe", default=None, help="path to Blender 2.79 blender.exe")
     p.add_argument("--stt-model", default=None, help="faster-whisper model name (default base.en)")
-    p.add_argument("--ptt-key", default=None, help="push-to-talk key (default F8)")
+    p.add_argument("--ptt-key", default=None, help="push-to-talk key or combo (default Alt+Space; e.g. F8, ctrl+space)")
     p.add_argument("--no-helper", action="store_true", help="do not load the read-only helper when launching Blender")
     p.add_argument("--version", action="version", version=f"BlendVoice {__version__}")
     return p

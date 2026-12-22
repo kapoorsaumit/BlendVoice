@@ -28,12 +28,21 @@ class InputWatch:
         on_takeover: Callable[[str], None],
         on_kill: Callable[[], None],
         is_active: Callable[[], bool],
-        ptt_vk: int = VK_F8,
+        ptt_vk: int | list[int] | set[int] | None = None,
+        ptt_vks: list[int] | set[int] | None = None,
     ):
         self.on_takeover = on_takeover
         self.on_kill = on_kill
         self.is_active = is_active
-        self.ptt_vk = ptt_vk
+        if ptt_vks is None:
+            if ptt_vk is None:
+                ptt_vks = {VK_F8}
+            elif isinstance(ptt_vk, int):
+                ptt_vks = {ptt_vk}
+            else:
+                ptt_vks = set(ptt_vk)
+        self.ptt_vks = {int(v) for v in ptt_vks}
+        self.ptt_vk = min(self.ptt_vks) if self.ptt_vks else VK_F8
         self.killswitch = KillSwitch(1.0)
         self.monitor = UserInputMonitor(self.killswitch, on_user_input=self._on_input, on_kill=self._on_kill)
         self._suppress_until = 0.0
@@ -63,8 +72,8 @@ class InputWatch:
         with self._lock:
             if now < self._suppress_until:
                 return
-            if kind == "key_down" and keycode == self.ptt_vk:
-                # The push-to-talk key itself is BlendVoice's, not a takeover.
+            if kind == "key_down" and keycode in self.ptt_vks:
+                # The push-to-talk key/combo itself is BlendVoice's, not a takeover.
                 self._ptt_until = max(self._ptt_until, now + 0.8)
                 return
             if now < self._ptt_until:

@@ -81,7 +81,7 @@ class VisionAdapter:
         return h
 
     def payload(self, messages: list[dict], max_tokens: int) -> dict:
-        return {
+        p = {
             "model": self.model,
             "messages": messages,
             "stream": True,
@@ -89,6 +89,12 @@ class VisionAdapter:
             "temperature": 0.1,
             "stream_options": {"include_usage": True},
         }
+        if getattr(self, "thinking_off", False):
+            # Gateways that pass through DeepSeek's thinking switch: without it the
+            # free model can spend the whole reply budget on hidden reasoning and
+            # return empty content (verified on Token Harbor's deepseek-v4.1-flash:free).
+            p["thinking"] = {"type": "disabled"}
+        return p
 
     def endpoint(self) -> str:
         if self.base_url.endswith("/chat/completions"):
@@ -250,4 +256,5 @@ def create_adapter(config: Config) -> VisionAdapter:
         if config.model in ("deepseek-flash", ""):
             result.model = "deepseek-v4.1-flash:free"
         result.price = TOKENHARBOR_FREE if str(result.model).endswith(":free") else TOKENHARBOR_FLASH
+        result.thinking_off = True  # verified: clean JSON, ~3.7s instead of empty 700-token replies
     return result

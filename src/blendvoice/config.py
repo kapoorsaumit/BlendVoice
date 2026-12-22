@@ -32,14 +32,14 @@ class Config:
     adapter: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_ADAPTER", "deepseek"))
     daily_cap_usd: float = field(default_factory=lambda: _env_float("BLENDVOICE_DAILY_CAP", 1.0))
     max_turns: int = field(default_factory=lambda: _env_int("BLENDVOICE_MAX_TURNS", 40))
-    max_images_in_context: int = 3
+    max_images_in_context: int = 2
     max_output_tokens: int = field(default_factory=lambda: _env_int("BLENDVOICE_MAX_TOKENS", 700))
     image_max_edge: int = field(default_factory=lambda: _env_int("BLENDVOICE_IMAGE_MAX_EDGE", 1280))
     jpeg_quality: int = 78
     speech_language: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_SPEECH_LANG", "en-IN"))
     stt_model: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_STT_MODEL", "base.en"))
     stt_compute_type: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_STT_COMPUTE", "int8"))
-    ptt_key: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_PTT_KEY", "F8"))
+    ptt_key: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_PTT_KEY", "Alt+Space"))
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("BLENDVOICE_DATA_DIR", str(Path.home() / ".blendvoice"))))
     helper_enabled: bool = field(default_factory=lambda: os.environ.get("BLENDVOICE_HELPER", "1") not in ("0", "false", "off"))
     record_dir: Path | None = field(default_factory=lambda: Path(os.environ["BLENDVOICE_RECORD_DIR"]) if os.environ.get("BLENDVOICE_RECORD_DIR") else None)
