@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" role="img" aria-labelledby="t d">
+<title id="t">BlendVoice demo</title>
+<desc id="d">A voice command, "Draw a 3D star", becomes key presses that build a star step by step. "Make it gold" then turns it gold.</desc>
+<defs>
+  <pattern id="grid" width="80" height="44" patternUnits="userSpaceOnUse" patternTransform="translate(0 22)">
+    <path d="M0 22L40 0L80 22L40 44Z" fill="none" stroke="#3b4252" stroke-width="1"/>
+  </pattern>
+  <radialGradient id="fade"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient>
+  <mask id="m"><ellipse cx="600" cy="320" rx="600" ry="250" fill="url(#fade)"/></mask>
+  <radialGradient id="glow"><stop offset="0" stop-color="#ffb52e" stop-opacity=".45"/><stop offset="1" stop-color="#ffb52e" stop-opacity="0"/></radialGradient>
+  <clipPath id="c1"><rect x="200" y="525" width="0" height="50">
+    <animate attributeName="width" dur="18s" repeatCount="indefinite" values="0;0;300;300" keyTimes="0;.02;.1;1"/></rect></clipPath>
+  <clipPath id="c2"><rect x="200" y="525" width="0" height="50">
+    <animate attributeName="width" dur="18s" repeatCount="indefinite" values="0;0;300;300" keyTimes="0;.68;.75;1"/></rect></clipPath>
+</defs>
+<style>
+  text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;fill:#e8ebf2}
+  .dim{fill:#7d869a;font-size:14px;letter-spacing:2px}
+  .say{font-size:25px;font-weight:600}
+  .cap rect{fill:#262b36;stroke:#596176;stroke-width:1.5}
+  .cap text{font-size:20px;font-weight:600;text-anchor:middle}
+  .note{font-size:18px;fill:#aeb6c7}
+</style>
+
+<!-- window -->
+<rect x="1" y="1" width="1198" height="638" rx="18" fill="#12151c" stroke="#303747" stroke-width="2"/>
+<rect x="2" y="48" width="1196" height="440" fill="url(#grid)" mask="url(#m)"/>
+<g stroke-width="2" mask="url(#m)" opacity=".7">
+  <path d="M320 484L880 176" stroke="#e5484d"/>
+  <path d="M320 176L880 484" stroke="#6cc04a"/>
+</g>
+<path d="M0 48H1200M0 488H1200" stroke="#303747"/>
+<text x="28" y="32" font-size="18" font-weight="700">Blend<tspan fill="#ff8a1f">Voice</tspan></text>
+<text x="1172" y="32" text-anchor="end" class="dim">NO HIDDEN SCRIPTS</text>
+
+<!-- mode label -->
+<text x="28" y="84" class="note">Object Mode
+  <animate attributeName="opacity" dur="18s" repeatCount="indefinite" calcMode="discrete" values="1;0;1" keyTimes="0;.21;.66"/></text>
+<text x="28" y="84" class="note" style="fill:#ff8a1f" opacity="0">Edit Mode
+  <animate attributeName="opacity" dur="18s" repeatCount="indefinite" calcMode="discrete" values="0;1;0" keyTimes="0;.21;.66"/></text>
+
+<!-- star -->
+<g>
+  <animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.13;.15;.96;.985;1"/>
+  <ellipse cx="600" cy="310" rx="330" ry="190" fill="url(#glow)" opacity="0">
+    <animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="0;0;1;.6;1;0" keyTimes="0;.78;.82;.87;.92;1"/></ellipse>
+
+  <g opacity="0" stroke-width="1.5" stroke-linejoin="round" stroke="#20242d">
+    <animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="0;0;1;1" keyTimes="0;.46;.48;1"/>
+    <polygon fill="#5c6475">
+      <animate attributeName="points" dur="18s" repeatCount="indefinite" keyTimes="0;.56;.62;1" values="780.7,297.7 681.3,344.5 681.3,344.5 780.7,297.7;780.7,297.7 681.3,344.5 681.3,344.5 780.7,297.7;780.7,297.7 681.3,344.5 681.3,284.5 780.7,237.7;780.7,297.7 681.3,344.5 681.3,284.5 780.7,237.7"/>
+      <animate attributeName="fill" dur="18s" repeatCount="indefinite" values="#5c6475;#5c6475;#a86608;#a86608" keyTimes="0;.77;.81;1"/>
+    </polygon>
+    <polygon fill="#6b7386">
+      <animate attributeName="points" dur="18s" repeatCount="indefinite" keyTimes="0;.56;.62;1" values="518.7,344.5 419.3,297.7 419.3,297.7 518.7,344.5;518.7,344.5 419.3,297.7 419.3,297.7 518.7,344.5;518.7,344.5 419.3,297.7 419.3,237.7 518.7,284.5;518.7,344.5 419.3,297.7 419.3,237.7 518.7,284.5"/>
+      <animate attributeName="fill" dur="18s" repeatCount="indefinite" values="#6b7386;#6b7386;#d18a12;#d18a12" keyTimes="0;.77;.81;1"/>
+    </polygon>
+    <polygon fill="#747d91">
+      <animate attributeName="points" dur="18s" repeatCount="indefinite" keyTimes="0;.56;.62;1" values="711.7,414.5 600,377 600,377 711.7,414.5;711.7,414.5 600,377 600,377 711.7,414.5;711.7,414.5 600,377 600,317 711.7,354.5;711.7,414.5 600,377 600,317 711.7,354.5"/>
+      <animate attributeName="fill" dur="18s" repeatCount="indefinite" values="#747d91;#747d91;#dc9617;#dc9617" keyTimes="0;.77;.81;1"/>
+    </polygon>
+    <polygon fill="#565e6f">
+      <animate attributeName="points" dur="18s" repeatCount="indefinite" keyTimes="0;.56;.62;1" values="600,377 488.3,414.5 488.3,414.5 600,377;600,377 488.3,414.5 488.3,414.5 600,377;600,377 488.3,414.5 488.3,354.5 600,317;600,377 488.3,414.5 488.3,354.5 600,317"/>
+      <animate attributeName="fill" dur="18s" repeatCount="indefinite" values="#565e6f;#565e6f;#b87309;#b87309" keyTimes="0;.77;.81;1"/>
+    </polygon>
+    <polygon fill="#a9b1c2" stroke="#ff8a1f" stroke-width="2.5">
+      <animate attributeName="points" dur="18s" repeatCount="indefinite" keyTimes="0;.56;.62;1" values="600,225.5 650.3,292 780.7,297.7 681.3,344.5 711.7,414.5 600,377 488.3,414.5 518.7,344.5 419.3,297.7 549.7,292;600,225.5 650.3,292 780.7,297.7 681.3,344.5 711.7,414.5 600,377 488.3,414.5 518.7,344.5 419.3,297.7 549.7,292;600,165.5 650.3,232 780.7,237.7 681.3,284.5 711.7,354.5 600,317 488.3,354.5 518.7,284.5 419.3,237.7 549.7,232;600,165.5 650.3,232 780.7,237.7 681.3,284.5 711.7,354.5 600,317 488.3,354.5 518.7,284.5 419.3,237.7 549.7,232"/>
+      <animate attributeName="fill" dur="18s" repeatCount="indefinite" values="#a9b1c2;#a9b1c2;#ffc93d;#ffc93d" keyTimes="0;.77;.81;1"/>
+      <animate attributeName="stroke" dur="18s" repeatCount="indefinite" values="#ff8a1f;#ff8a1f;#ffe9a8;#ffe9a8" keyTimes="0;.77;.81;1"/>
+    </polygon>
+  </g>
+
+  <!-- wireframe and vertices -->
+  <g>
+    <animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="1;1;0;0" keyTimes="0;.46;.48;1"/>
+    <polygon fill="none" stroke="#ff8a1f" stroke-width="2.5">
+      <animate attributeName="points" dur="18s" repeatCount="indefinite" keyTimes="0;.34;.4;1" values="600,225.5 711.7,245.5 780.7,297.7 780.7,362.3 711.7,414.5 600,434.5 488.3,414.5 419.3,362.3 419.3,297.7 488.3,245.5;600,225.5 711.7,245.5 780.7,297.7 780.7,362.3 711.7,414.5 600,434.5 488.3,414.5 419.3,362.3 419.3,297.7 488.3,245.5;600,225.5 650.3,292 780.7,297.7 681.3,344.5 711.7,414.5 600,377 488.3,414.5 518.7,344.5 419.3,297.7 549.7,292;600,225.5 650.3,292 780.7,297.7 681.3,344.5 711.7,414.5 600,377 488.3,414.5 518.7,344.5 419.3,297.7 549.7,292"/>
+    </polygon>
+    <g fill="#ff8a1f" stroke="#12151c" stroke-width="2">
+      <animate attributeName="fill" dur="18s" repeatCount="indefinite" values="#ff8a1f;#ff8a1f;#5a6275;#5a6275" keyTimes="0;.26;.27;1"/>
+      <circle cx="600" cy="225.5" r="7"/><circle cx="780.7" cy="297.7" r="7"/><circle cx="711.7" cy="414.5" r="7"/><circle cx="488.3" cy="414.5" r="7"/><circle cx="419.3" cy="297.7" r="7"/>
+    </g>
+    <g fill="#ff8a1f" stroke="#12151c" stroke-width="2">
+      <circle r="7"><animate attributeName="cx" dur="18s" repeatCount="indefinite" values="711.7;711.7;650.3;650.3" keyTimes="0;.34;.4;1"/><animate attributeName="cy" dur="18s" repeatCount="indefinite" values="245.5;245.5;292;292" keyTimes="0;.34;.4;1"/></circle>
+      <circle r="7"><animate attributeName="cx" dur="18s" repeatCount="indefinite" values="780.7;780.7;681.3;681.3" keyTimes="0;.34;.4;1"/><animate attributeName="cy" dur="18s" repeatCount="indefinite" values="362.3;362.3;344.5;344.5" keyTimes="0;.34;.4;1"/></circle>
+      <circle r="7" cx="600"><animate attributeName="cy" dur="18s" repeatCount="indefinite" values="434.5;434.5;377;377" keyTimes="0;.34;.4;1"/></circle>
+      <circle r="7"><animate attributeName="cx" dur="18s" repeatCount="indefinite" values="419.3;419.3;518.7;518.7" keyTimes="0;.34;.4;1"/><animate attributeName="cy" dur="18s" repeatCount="indefinite" values="362.3;362.3;344.5;344.5" keyTimes="0;.34;.4;1"/></circle>
+      <circle r="7"><animate attributeName="cx" dur="18s" repeatCount="indefinite" values="488.3;488.3;549.7;549.7" keyTimes="0;.34;.4;1"/><animate attributeName="cy" dur="18s" repeatCount="indefinite" values="245.5;245.5;292;292" keyTimes="0;.34;.4;1"/></circle>
+    </g>
+  </g>
+</g>
+
+<!-- material panel -->
+<g opacity="0">
+  <animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.71;.73;.95;.98;1"/>
+  <rect x="930" y="76" width="240" height="84" rx="10" fill="#1c212b" stroke="#3a4254"/>
+  <text x="950" y="105" class="note">Base Color</text>
+  <rect x="950" y="118" width="200" height="26" rx="5" fill="#a9b1c2">
+    <animate attributeName="fill" dur="18s" repeatCount="indefinite" values="#a9b1c2;#a9b1c2;#ffc93d;#ffc93d" keyTimes="0;.77;.8;1"/></rect>
+</g>
+
+<!-- voice -->
+<text x="40" y="520" class="dim">YOU SAY</text>
+<g fill="#35d6c3" opacity=".25">
+  <animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="1;1;.25;.25;1;1;.25;.25" keyTimes="0;.1;.12;.66;.68;.75;.77;1"/>
+  <rect x="40" width="8" rx="4" y="543" height="14"><animate attributeName="height" dur=".7s" repeatCount="indefinite" values="14;34;14"/><animate attributeName="y" dur=".7s" repeatCount="indefinite" values="543;533;543"/></rect>
+  <rect x="58" width="8" rx="4" y="535" height="30"><animate attributeName="height" dur=".5s" repeatCount="indefinite" values="30;10;30"/><animate attributeName="y" dur=".5s" repeatCount="indefinite" values="535;545;535"/></rect>
+  <rect x="76" width="8" rx="4" y="540" height="20"><animate attributeName="height" dur=".6s" repeatCount="indefinite" values="20;50;20"/><animate attributeName="y" dur=".6s" repeatCount="indefinite" values="540;525;540"/></rect>
+  <rect x="94" width="8" rx="4" y="528" height="44"><animate attributeName="height" dur=".8s" repeatCount="indefinite" values="44;16;44"/><animate attributeName="y" dur=".8s" repeatCount="indefinite" values="528;542;528"/></rect>
+  <rect x="112" width="8" rx="4" y="541" height="18"><animate attributeName="height" dur=".55s" repeatCount="indefinite" values="18;42;18"/><animate attributeName="y" dur=".55s" repeatCount="indefinite" values="541;529;541"/></rect>
+  <rect x="130" width="8" rx="4" y="536" height="28"><animate attributeName="height" dur=".65s" repeatCount="indefinite" values="28;12;28"/><animate attributeName="y" dur=".65s" repeatCount="indefinite" values="536;544;536"/></rect>
+  <rect x="148" width="8" rx="4" y="544" height="12"><animate attributeName="height" dur=".75s" repeatCount="indefinite" values="12;28;12"/><animate attributeName="y" dur=".75s" repeatCount="indefinite" values="544;536;544"/></rect>
+</g>
+<g clip-path="url(#c1)"><text x="200" y="559" class="say">“Draw a 3D star”
+  <animate attributeName="opacity" dur="18s" repeatCount="indefinite" calcMode="discrete" values="1;0" keyTimes="0;.67"/></text></g>
+<g clip-path="url(#c2)"><text x="200" y="559" class="say">“Make it gold”
+  <animate attributeName="opacity" dur="18s" repeatCount="indefinite" calcMode="discrete" values="0;1" keyTimes="0;.67"/></text></g>
+
+<!-- keys -->
+<path d="M560 508V612" stroke="#303747"/>
+<text x="600" y="520" class="dim">IT PRESSES</text>
+<g class="cap" opacity="0"><animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.11;.12;.21;.22;1"/>
+  <rect x="600" y="534" width="90" height="44" rx="8"/><text x="645" y="563">Shift</text>
+  <rect x="702" y="534" width="48" height="44" rx="8"/><text x="726" y="563">A</text>
+  <text x="772" y="562" class="note" style="text-anchor:start">Mesh › Circle, 10 vertices</text></g>
+<g class="cap" opacity="0"><animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.22;.23;.31;.32;1"/>
+  <rect x="600" y="534" width="60" height="44" rx="8"/><text x="630" y="563">Tab</text>
+  <text x="682" y="562" class="note" style="text-anchor:start">Select › Checker Deselect</text></g>
+<g class="cap" opacity="0"><animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.32;.33;.43;.44;1"/>
+  <rect x="600" y="534" width="48" height="44" rx="8"/><text x="624" y="563">S</text>
+  <rect x="660" y="534" width="80" height="44" rx="8"/><text x="700" y="563">0.45</text>
+  <rect x="752" y="534" width="90" height="44" rx="8"/><text x="797" y="563">Enter</text>
+  <text x="864" y="562" class="note" style="text-anchor:start">five points</text></g>
+<g class="cap" opacity="0"><animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.44;.45;.53;.54;1"/>
+  <rect x="600" y="534" width="48" height="44" rx="8"/><text x="624" y="563">A</text>
+  <rect x="660" y="534" width="48" height="44" rx="8"/><text x="684" y="563">F</text>
+  <text x="730" y="562" class="note" style="text-anchor:start">fill the face</text></g>
+<g class="cap" opacity="0"><animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.54;.55;.65;.66;1"/>
+  <rect x="600" y="534" width="48" height="44" rx="8"/><text x="624" y="563">E</text>
+  <rect x="660" y="534" width="70" height="44" rx="8"/><text x="695" y="563">0.3</text>
+  <rect x="742" y="534" width="90" height="44" rx="8"/><text x="787" y="563">Enter</text>
+  <text x="854" y="562" class="note" style="text-anchor:start">real thickness</text></g>
+<g class="cap" opacity="0"><animate attributeName="opacity" dur="18s" repeatCount="indefinite" values="0;0;1;1;0;0" keyTimes="0;.75;.76;.95;.97;1"/>
+  <rect x="600" y="534" width="90" height="44" rx="8"/><text x="645" y="563">Click</text>
+  <text x="712" y="562" class="note" style="text-anchor:start">Base Color › gold</text></g>
+
+<!-- cursor -->
+<g><animateTransform attributeName="transform" type="translate" dur="18s" repeatCount="indefinite"
+  keyTimes="0;.1;.22;.26;.33;.4;.55;.62;.7;.76;.88;1"
+  values="900 420;690 300;690 300;250 110;740 270;670 300;600 320;600 260;760 220;1050 132;1050 132;900 420"/>
+  <path d="M0 0V26L7 20L12 31L17 29L12 18H21Z" fill="#fff" stroke="#12151c" stroke-width="2"/></g>
+</svg>
