@@ -1,0 +1,237 @@
+"""Vision-model adapters. DeepSeek V4.1 Flash is the default; the base class
+only needs an OpenAI-compatible /chat/completions streaming endpoint, so a
+different vision model can be dropped in without touching the agent loop."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from dataclasses import dataclass, field
+from typing import AsyncIterator
+from urllib.parse import urlsplit
+
+import httpx
+
+from .config import Config
+from .pricing import cost_from_usage, PriceModel, DEEPSEEK_FLASH, Cost
+
+
+class ModelError(RuntimeError):
+    def __init__(self, message: str, status: int | None = None, retryable: bool = False):
+        super().__init__(message)
+        self.status = status
+        self.retryable = retryable
+
+
+@dataclass
+class RequestStats:
+    started_at: float = field(default_factory=time.monotonic)
+    headers_at: float | None = None
+    first_token_at: float | None = None
+    finished_at: float | None = None
+    usage: dict = field(default_factory=dict)
+    finish_reason: str | None = None
+
+
+def data_url(jpeg: bytes) -> str:
+    import base64
+
+    return "data:image/jpeg;base64," + base64.b64encode(jpeg).decode("ascii")
+
+
+def user_content(text: str, images: list[bytes] | None = None, detail: str = "high") -> list[dict]:
+    parts: list[dict] = [{"type": "text", "text": text}]
+    for jpeg in images or []:
+        parts.append({"type": "image_url", "image_url": {"url": data_url(jpeg), "detail": detail}})
+    return parts
+
+
+def _sanitize(text: str, key: str | None) -> str:
+    if key:
+        text = text.replace(key, "[redacted]")
+    return " ".join(text.split())[:400]
+
+
+class VisionAdapter:
+    """OpenAI-compatible streaming chat adapter with image content blocks."""
+
+    supports_images = True
+    native_deepseek = False
+    price: PriceModel = DEEPSEEK_FLASH
+
+    def __init__(self, model: str, api_key: str | None, base_url: str, timeout_s: float = 90.0):
+        self.model = model
+        self._key = api_key
+        self.base_url = base_url.rstrip("/")
+        self.timeout_s = timeout_s
+        self.name = f"{self.vendor}:{model}"
+        self.last_usage: dict = {}
+        self.last_stats = RequestStats()
+        self._client: httpx.AsyncClient | None = None
+
+    @property
+    def vendor(self) -> str:
+        return "deepseek" if "deepseek" in self.base_url else "openai-compatible"
+
+    def headers(self) -> dict[str, str]:
+        h = {"content-type": "application/json", "accept": "text/event-stream"}
+        if self._key:
+            h["authorization"] = f"Bearer {self._key}"
+        return h
+
+    def payload(self, messages: list[dict], max_tokens: int) -> dict:
+        return {
+            "model": self.model,
+            "messages": messages,
+            "stream": True,
+            "max_tokens": int(max_tokens),
+            "temperature": 0.1,
+            "stream_options": {"include_usage": True},
+        }
+
+    def endpoint(self) -> str:
+        if self.base_url.endswith("/chat/completions"):
+            return self.base_url
+        return self.base_url + "/chat/completions"
+
+    async def stream(self, messages: list[dict], max_tokens: int = 700, cancel_event: asyncio.Event | None = None) -> AsyncIterator[str]:
+        if not self._key:
+            raise ModelError("No API key. Set DEEPSEEK_API_KEY in the environment (never in the repo).")
+        self.last_usage = {}
+        stats = self.last_stats = RequestStats()
+        payload = self.payload(messages, max_tokens)
+        timeout = httpx.Timeout(connect=10.0, read=self.timeout_s, write=30.0, pool=10.0)
+        client = httpx.AsyncClient(timeout=timeout)
+        self._client = client
+        try:
+            async with client.stream("POST", self.endpoint(), headers=self.headers(), json=payload) as resp:
+                stats.headers_at = time.monotonic()
+                if resp.status_code >= 400:
+                    body = (await resp.aread()).decode("utf-8", "replace")
+                    msg = body
+                    try:
+                        obj = json.loads(body)
+                        msg = (obj.get("error") or {}).get("message") or body
+                    except Exception:
+                        pass
+                    retry = resp.status_code in (429, 500, 502, 503, 504)
+                    raise ModelError(
+                        f"DeepSeek API HTTP {resp.status_code}: {_sanitize(str(msg), self._key)}",
+                        status=resp.status_code,
+                        retryable=retry,
+                    )
+                async for line in resp.aiter_lines():
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise asyncio.CancelledError()
+                    if not line:
+                        continue
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        ev = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(ev, dict) and ev.get("error"):
+                        err = ev["error"]
+                        msg = err.get("message", "") if isinstance(err, dict) else str(err)
+                        raise ModelError(f"DeepSeek stream error: {_sanitize(str(msg), self._key)}", retryable=True)
+                    if isinstance(ev, dict) and ev.get("usage"):
+                        self.last_usage = ev["usage"]
+                    for choice in ev.get("choices") or [] if isinstance(ev, dict) else []:
+                        delta = choice.get("delta") or {}
+                        text = delta.get("content")
+                        if text:
+                            if stats.first_token_at is None:
+                                stats.first_token_at = time.monotonic()
+                            yield text
+                        if choice.get("finish_reason"):
+                            stats.finish_reason = choice.get("finish_reason")
+            stats.finished_at = time.monotonic()
+            self.last_usage = dict(self.last_usage or {})
+            stats.usage = dict(self.last_usage)
+        except httpx.TimeoutException as exc:
+            raise ModelError(f"Model request timed out ({type(exc).__name__}). Check the network and try again.", retryable=True) from None
+        except httpx.HTTPError as exc:
+            raise ModelError(f"Network error talking to the model: {_sanitize(str(exc), self._key)}", retryable=True) from None
+        finally:
+            self._client = None
+            await client.aclose()
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            try:
+                await self._client.aclose()
+            except Exception:
+                pass
+            self._client = None
+
+    def cost(self, usage: dict | None = None, estimated_input_chars: int = 0, estimated_output_chars: int = 0) -> Cost:
+        usage = usage if usage is not None else self.last_usage
+        if usage:
+            return cost_from_usage(usage, self.price)
+        # No usage in response: estimate conservatively (cache-miss prompt).
+        prompt = max(0, int(estimated_input_chars / 3.5)) + 1024 * 0
+        completion = max(0, int(estimated_output_chars / 3.5))
+        est_usage = {"prompt_tokens": prompt, "completion_tokens": completion, "prompt_cache_miss_tokens": prompt}
+        c = cost_from_usage(est_usage, self.price)
+        c.estimated = True
+        return c
+
+
+class DeepSeekAdapter(VisionAdapter):
+    """DeepSeek ``deepseek-flash`` (served by DeepSeek-V4.1-Flash-1214 or later).
+
+    Official Computer Use guide checked 2026-12-22. Thinking is disabled for
+    latency; images use OpenAI-compatible image_url content blocks; the guide
+    does not define click coordinates, so the BlendVoice prompt defines its own
+    0..1000 grid over the supplied Blender window image. Freefall's DeepSeek
+    adapter independently adopted the same 0..1000 convention.
+    """
+
+    native_deepseek = True
+
+    def payload(self, messages: list[dict], max_tokens: int) -> dict:
+        p = super().payload(messages, max_tokens)
+        p["thinking"] = {"type": "disabled"}
+        return p
+
+    def endpoint(self) -> str:
+        if self.base_url.endswith("/chat/completions"):
+            return self.base_url
+        return self.base_url + "/chat/completions"
+
+
+class GenericVisionAdapter(VisionAdapter):
+    """Any OpenAI-compatible vision model. Set BLENDVOICE_ADAPTER=generic,
+    BLENDVOICE_MODEL, BLENDVOICE_BASE_URL and BLENDVOICE_API_KEY (or
+    OPENAI_COMPATIBLE_API_KEY). Pricing/cap use DeepSeek rates unless replaced."""
+
+    def endpoint(self) -> str:
+        if self.base_url.endswith("/chat/completions"):
+            return self.base_url
+        return self.base_url + "/chat/completions"
+
+
+def create_adapter(config: Config) -> VisionAdapter:
+    """Build the adapter. The DeepSeek key is sent ONLY to api.deepseek.com,
+    and a custom base URL needs its own BLENDVOICE_API_KEY so the DeepSeek key
+    can never leak to another host."""
+    import os
+
+    adapter = (config.adapter or "deepseek").lower()
+    base = config.base_url
+    host = (urlsplit(base).hostname or "").lower()
+    if adapter in ("generic", "openai-compatible"):
+        key = os.environ.get("OPENAI_COMPATIBLE_API_KEY") or os.environ.get("BLENDVOICE_API_KEY") or ""
+        return GenericVisionAdapter(config.model, key or None, base)
+    key = None
+    if host == "api.deepseek.com":
+        key = os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("BLENDVOICE_API_KEY")
+    else:
+        key = os.environ.get("BLENDVOICE_API_KEY")
+    return DeepSeekAdapter(config.model, key, base)

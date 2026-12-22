@@ -1,0 +1,243 @@
+"""BlendVoice entry point.
+
+    python -m blendvoice                 # always-on-top bar (voice + typed input)
+    python -m blendvoice --text "make a star"   # headless typed run
+    python -m blendvoice --text "..." --console # keep reading corrections/answers from stdin
+    python -m blendvoice --check         # environment report
+
+API keys come from the environment only: DEEPSEEK_API_KEY for api.deepseek.com
+(or BLENDVOICE_API_KEY for a custom OpenAI-compatible endpoint).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import platform
+import sys
+import time
+from pathlib import Path
+
+from . import __version__
+from .agent import TERMINAL, Agent, Callbacks
+from .config import HELPER_SCRIPT, SKILLS_DIR, Config
+from .pricing import DEEPSEEK_FLASH, DailyBudget
+from .windows import discover_blender
+
+
+def _apply_env_args(args: argparse.Namespace) -> None:
+    if getattr(args, "blender_exe", None):
+        os.environ["BLENDVOICE_BLENDER_EXE"] = args.blender_exe
+    if getattr(args, "cap", None) is not None:
+        os.environ["BLENDVOICE_DAILY_CAP"] = str(args.cap)
+    if getattr(args, "max_turns", None) is not None:
+        os.environ["BLENDVOICE_MAX_TURNS"] = str(args.max_turns)
+    if getattr(args, "model", None):
+        os.environ["BLENDVOICE_MODEL"] = args.model
+    if getattr(args, "adapter", None):
+        os.environ["BLENDVOICE_ADAPTER"] = args.adapter
+    if getattr(args, "base_url", None):
+        os.environ["BLENDVOICE_BASE_URL"] = args.base_url
+    if getattr(args, "no_helper", False):
+        os.environ["BLENDVOICE_HELPER"] = "0"
+    if getattr(args, "stt_model", None):
+        os.environ["BLENDVOICE_STT_MODEL"] = args.stt_model
+    if getattr(args, "ptt_key", None):
+        os.environ["BLENDVOICE_PTT_KEY"] = args.ptt_key
+
+
+class ConsoleCallbacks(Callbacks):
+    def __init__(self, echo: bool = True, for_ui: bool = False):
+        self.echo = echo
+        self.for_ui = for_ui
+
+    def _p(self, text: str) -> None:
+        if self.echo:
+            print(text, flush=True)
+
+    def on_state(self, state: str, detail: str = "") -> None:
+        if self.for_ui:
+            return
+        if state in ("done", "error", "stopped", "paused") or not detail:
+            self._p(f"[{state}] {detail}".rstrip())
+        elif state == "running":
+            self._p(f"[running] {detail}")
+
+    def on_transcript(self, role: str, text: str) -> None:
+        if self.for_ui:
+            return
+        if role in ("assistant", "system"):
+            self._p(f"  {role}: {text}")
+
+    def on_action(self, text: str) -> None:
+        if self.for_ui:
+            return
+        self._p(f"  > {text}")
+
+    def on_cost(self, info: dict) -> None:
+        if self.for_ui:
+            return
+        est = " est." if info.get("estimated") else ""
+        self._p(
+            f"  cost: ${info['usd']:.5f}{est} this request ({info['tokens']} tokens, {'peak' if info['peak'] else 'off-peak'})"
+            f" · today ${info['spent_today']:.4f} / ${info['cap']:.2f}"
+        )
+
+    def on_turn(self, turn: int, max_turns: int) -> None:
+        if self.for_ui:
+            return
+        self._p(f"--- turn {turn}/{max_turns} ---")
+
+
+def run_console(config: Config, task: str, console: bool = False, speak: bool = False, record: bool = False) -> int:
+    from .voice import Speaker
+
+    callbacks = ConsoleCallbacks()
+    budget = DailyBudget(config.daily_cap_usd, path=config.budget_file)
+    agent = Agent(config, callbacks, budget=budget)
+    speaker = Speaker(enabled=speak)
+
+    def on_speak(text: str) -> None:
+        speaker.speak(text)
+
+    callbacks.on_speak = on_speak  # type: ignore[assignment]
+    t0 = time.time()
+    print(f"BlendVoice {__version__} · model {config.model} · cap ${config.daily_cap_usd:.2f}/day · recording={'on' if record else 'off'}", flush=True)
+    agent.start_task(task, record=record)
+    answered = 0
+    pending_answer: list[str] = []
+    rc = 0
+    while True:
+        state = agent.state
+        if state in TERMINAL:
+            break
+        if state == "waiting_input" and agent.question:
+            q = agent.question
+            print(f"\nQUESTION: {q}", flush=True)
+            if console and not pending_answer:
+                line = sys.stdin.readline()
+                if not line:
+                    print("(no answer available on stdin; stopping)", flush=True)
+                    agent.stop("no answer available")
+                    rc = 3
+                    break
+                pending_answer.append(line.strip())
+            elif console:
+                pass
+            else:
+                print("(answer needed; run again with --console to answer from stdin)", flush=True)
+                agent.stop("awaiting user answer")
+                rc = 3
+                break
+            if pending_answer:
+                text = pending_answer.pop(0)
+                if text:
+                    agent.submit_text(text)
+        time.sleep(0.05)
+    agent.wait(5)
+    cost = agent.total_usd
+    print(
+        f"\nRESULT: {agent.state} | {agent.detail}\n"
+        f"turns={agent.turn} elapsed={time.time() - t0:.1f}s cost=${cost:.5f} today=${agent.budget.spent_today:.4f}/${agent.budget.cap_usd:.2f}",
+        flush=True,
+    )
+    if agent._record_dir is not None:
+        print(f"recording: {agent._record_dir}", flush=True)
+    if agent.state == "error":
+        return 1
+    return rc
+
+
+def run_check(config: Config) -> int:
+    print(f"BlendVoice {__version__}")
+    print(f"python: {sys.version.split()[0]} ({sys.executable})")
+    print(f"platform: {platform.platform()}")
+    print(f"model: {config.model} via adapter={config.adapter} base_url={config.base_url}")
+    print(f"pricing: {DEEPSEEK_FLASH.name} ({DEEPSEEK_FLASH.served_version}); peak now: {DEEPSEEK_FLASH.is_peak()}")
+    key = config.api_key()
+    print(f"DEEPSEEK_API_KEY present: {bool(os.environ.get('DEEPSEEK_API_KEY'))}; key source: {config.key_source() or 'none'}")
+    if not key:
+        print("  -> no key: set DEEPSEEK_API_KEY in the environment before starting a task.")
+    exe = discover_blender()
+    print(f"blender: {exe or 'NOT FOUND (set BLENDVOICE_BLENDER_EXE)'}")
+    try:
+        from .windows import find_blender_windows
+
+        wins = find_blender_windows()
+        print(f"blender windows: {[(w.pid, w.client_size, w.title) for w in wins] or 'none running'}")
+    except Exception as exc:
+        print(f"blender windows: error {exc}")
+    print(f"helper script: {HELPER_SCRIPT} ({'present' if HELPER_SCRIPT.is_file() else 'MISSING'}) enabled={config.helper_enabled}")
+    from .skills import load_skills
+
+    skills = load_skills()
+    print(f"skills: {len(skills)} files in {SKILLS_DIR}: {', '.join(s.name for s in skills)}")
+    budget = DailyBudget(config.daily_cap_usd, path=config.budget_file)
+    print(f"budget: cap ${budget.cap_usd:.2f}/day, spent today ${budget.spent_today:.5f}, file {budget.path}")
+    try:
+        import faster_whisper
+
+        print(f"stt: faster-whisper {getattr(faster_whisper, '__version__', '?')} installed; model {config.stt_model} ({config.stt_compute_type}); not loaded until first use")
+    except Exception as exc:
+        print(f"stt: unavailable ({exc})")
+    try:
+        import sounddevice as sd
+
+        ins = []
+        for i, d in enumerate(sd.query_devices()):
+            if d.get("max_input_channels", 0) > 0:
+                ins.append(f"{i}:{d.get('name')}")
+        print(f"microphones: {len(ins)} found; default input={sd.default.device[0] if isinstance(sd.default.device, (list, tuple)) else sd.default.device}")
+        print("  " + "; ".join(ins[:4]))
+    except Exception as exc:
+        print(f"microphones: unavailable ({exc})")
+    try:
+        from .voice import list_voices
+
+        voices = list_voices()
+        print(f"tts voices: {voices[:3] if voices else 'none found'}")
+    except Exception as exc:
+        print(f"tts voices: unavailable ({exc})")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="blendvoice", description="Voice-and-screen agent that drives Blender 2.79 through visible input.")
+    p.add_argument("--text", "-t", help="headless: run this request once (typed input path, no Tk bar)")
+    p.add_argument("--console", action="store_true", help="with --text: keep reading answers/corrections from stdin")
+    p.add_argument("--check", action="store_true", help="print environment diagnostics and exit")
+    p.add_argument("--speak", action="store_true", help="speak replies (Windows SAPI); default off")
+    p.add_argument("--record", action="store_true", help="with --text: save screenshots and events under ~/.blendvoice/runs")
+    p.add_argument("--max-turns", type=int, default=None, help="model turn limit (default 40)")
+    p.add_argument("--cap", type=float, default=None, help="daily spending cap in USD (default 1.00)")
+    p.add_argument("--model", default=None, help="vision model id (default deepseek-flash)")
+    p.add_argument("--adapter", default=None, choices=["deepseek", "generic"], help="model adapter")
+    p.add_argument("--base-url", default=None, help="OpenAI-compatible base URL (generic adapter needs BLENDVOICE_API_KEY)")
+    p.add_argument("--blender-exe", default=None, help="path to Blender 2.79 blender.exe")
+    p.add_argument("--stt-model", default=None, help="faster-whisper model name (default base.en)")
+    p.add_argument("--ptt-key", default=None, help="push-to-talk key (default F8)")
+    p.add_argument("--no-helper", action="store_true", help="do not load the read-only helper when launching Blender")
+    p.add_argument("--version", action="version", version=f"BlendVoice {__version__}")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    _apply_env_args(args)
+    config = Config()
+    if args.check:
+        return run_check(config)
+    if args.text:
+        return run_console(config, args.text, console=args.console, speak=args.speak, record=args.record)
+    try:
+        from .ui import run_ui
+
+        return run_ui(config)
+    except Exception as exc:  # Tk unavailable (e.g. headless session)
+        print(f"Could not start the BlendVoice bar: {exc}", file=sys.stderr)
+        print('Use headless mode instead: python -m blendvoice --text "your request"', file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

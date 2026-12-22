@@ -1,0 +1,74 @@
+"""Runtime configuration. API keys are read from the environment only."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+SKILLS_DIR = PACKAGE_ROOT / "skills"
+HELPER_SCRIPT = PACKAGE_ROOT / "helper" / "blendvoice_helper.py"
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+@dataclass
+class Config:
+    model: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_MODEL", "deepseek-flash"))
+    base_url: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_BASE_URL", "https://api.deepseek.com").rstrip("/"))
+    adapter: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_ADAPTER", "deepseek"))
+    daily_cap_usd: float = field(default_factory=lambda: _env_float("BLENDVOICE_DAILY_CAP", 1.0))
+    max_turns: int = field(default_factory=lambda: _env_int("BLENDVOICE_MAX_TURNS", 40))
+    max_images_in_context: int = 3
+    max_output_tokens: int = field(default_factory=lambda: _env_int("BLENDVOICE_MAX_TOKENS", 700))
+    image_max_edge: int = field(default_factory=lambda: _env_int("BLENDVOICE_IMAGE_MAX_EDGE", 1280))
+    jpeg_quality: int = 78
+    speech_language: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_SPEECH_LANG", "en-IN"))
+    stt_model: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_STT_MODEL", "base.en"))
+    stt_compute_type: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_STT_COMPUTE", "int8"))
+    ptt_key: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_PTT_KEY", "F8"))
+    data_dir: Path = field(default_factory=lambda: Path(os.environ.get("BLENDVOICE_DATA_DIR", str(Path.home() / ".blendvoice"))))
+    helper_enabled: bool = field(default_factory=lambda: os.environ.get("BLENDVOICE_HELPER", "1") not in ("0", "false", "off"))
+    record_dir: Path | None = field(default_factory=lambda: Path(os.environ["BLENDVOICE_RECORD_DIR"]) if os.environ.get("BLENDVOICE_RECORD_DIR") else None)
+    confirm_destructive: bool = True
+    store_audio: bool = False  # audio is never kept after transcription
+
+    def api_key(self) -> str | None:
+        for name in ("DEEPSEEK_API_KEY", "BLENDVOICE_API_KEY"):
+            value = os.environ.get(name, "").strip()
+            if value:
+                return value
+        return None
+
+    def key_source(self) -> str:
+        for name in ("DEEPSEEK_API_KEY", "BLENDVOICE_API_KEY"):
+            if os.environ.get(name, "").strip():
+                return name
+        return ""
+
+    @property
+    def status_file(self) -> Path:
+        import tempfile
+
+        return Path(os.environ.get("BLENDVOICE_STATUS_FILE") or (Path(tempfile.gettempdir()) / "blendvoice_status.json"))
+
+    @property
+    def budget_file(self) -> Path:
+        return self.data_dir / "budget.json"
+
+    @property
+    def runs_dir(self) -> Path:
+        return self.data_dir / "runs"

@@ -1,0 +1,477 @@
+"""Unit tests for the BlendVoice agent (no Blender or network needed).
+
+Run with:  python -m pytest tests/test_blendvoice.py -q
+or:        pytest -q (with src on PYTHONPATH / installed as a package)
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import os
+import pathlib
+
+import pytest
+
+from blendvoice import actions as A
+from blendvoice import coords as C
+from blendvoice import helper_status as HS
+from blendvoice import model_adapter as MA
+from blendvoice import pricing as P
+from blendvoice import safety as S
+from blendvoice import skills as SK
+
+
+# ---------------------------------------------------------------- coordinates
+def test_norm_to_image_clamps_and_scales():
+    assert C.norm_to_image(500, 500, 1350, 681) == (675.0, 340.5)
+    assert C.norm_to_image(-5, 1200, 1350, 681) == (0.0, 681.0)
+    assert C.norm_to_image(0, 0, 1000, 1000) == (0.0, 0.0)
+
+
+def test_norm_to_screen_uses_client_origin_and_size():
+    frame = C.FrameGeometry(image_size=(1350, 681), client_origin=(8, 31), client_size=(1350, 681))
+    x, y = C.norm_to_screen(500, 500, frame)
+    assert x == 8 + 675
+    assert y == pytest.approx(31 + 340.5)
+    # clamped inside the client area
+    x2, y2 = C.norm_to_screen(0, 0, frame)
+    assert x2 >= 8 and y2 >= 31
+    assert x2 <= 8 + 1350 - 1 and y2 <= 31 + 681 - 1
+
+
+def test_scale_independence_downscaled_image():
+    # 900x454 downscaled capture still maps the same 0..1000 grid on screen.
+    frame = C.FrameGeometry(image_size=(900, 454), client_origin=(0, 0), client_size=(1350, 681))
+    x, y = C.norm_to_screen(500, 500, frame)
+    assert abs(x - 675) < 1 and abs(y - 340) < 2
+
+
+def test_client_to_norm_and_rect():
+    x, y = C.client_to_norm(675, 340, 1350, 681)
+    assert x == pytest.approx(500.0, abs=0.01)
+    assert y == pytest.approx(499.27, abs=0.01)
+    r = C.rect_to_norm((0, 0, 867, 907), 1350, 681)
+    assert r == (0, 0, 642, 1000)
+
+
+def test_frame_from_capture_snapshot():
+    class W:
+        client_origin = (8, 31)
+        client_size = (1350, 681)
+
+    f = C.frame_from_capture(W(), (1350, 681))
+    assert f.source_size == (1350, 681)
+
+
+# ---------------------------------------------------------------- pricing
+def test_peak_windows():
+    m = P.PriceModel()
+    # Weekday 07:00 UTC = peak
+    assert m.is_peak(_dt.datetime(2026, 12, 22, 7, 0, tzinfo=_dt.timezone.utc))
+    # Weekday 05:00 UTC = off-peak
+    assert not m.is_peak(_dt.datetime(2026, 12, 22, 5, 0, tzinfo=_dt.timezone.utc))
+    # Weekend 07:00 UTC = off-peak
+    assert not m.is_peak(_dt.datetime(2026, 12, 20, 7, 0, tzinfo=_dt.timezone.utc))
+    # Naive datetime treated as UTC
+    assert m.is_peak(_dt.datetime(2026, 12, 22, 2, 30))
+
+
+def test_cost_from_usage_offpeak():
+    when = _dt.datetime(2026, 12, 22, 12, 0, tzinfo=_dt.timezone.utc)
+    c = P.cost_from_usage(
+        {"prompt_tokens": 2000, "prompt_cache_hit_tokens": 500, "prompt_cache_miss_tokens": 1500, "completion_tokens": 1000, "total_tokens": 3000},
+        when=when,
+    )
+    assert c.peak is False
+    expected = (500 * 0.003 + 1500 * 0.15 + 1000 * 0.60) / 1_000_000.0
+    assert abs(c.usd - expected) < 1e-12
+    assert c.total_tokens == 3000
+
+
+def test_cost_from_usage_missing_cache_billed_as_miss():
+    when = _dt.datetime(2026, 12, 22, 12, 0, tzinfo=_dt.timezone.utc)
+    c = P.cost_from_usage({"prompt_tokens": 1000, "completion_tokens": 100}, when=when)
+    assert c.cache_hit_tokens == 0
+    assert c.cache_miss_tokens == 1000  # conservative
+
+
+def test_cost_never_undercounts():
+    when = _dt.datetime(2026, 12, 22, 12, 0, tzinfo=_dt.timezone.utc)
+    c = P.cost_from_usage(
+        {"prompt_tokens": 2000, "prompt_cache_hit_tokens": 100, "prompt_cache_miss_tokens": 100, "completion_tokens": 0},
+        when=when,
+    )
+    # hit+miss (200) < prompt (2000): the gap is billed as miss
+    assert c.cache_miss_tokens == 2000 - 100
+
+
+def test_daily_budget_cap(tmp_path):
+    b = P.DailyBudget(cap_usd=0.10, path=tmp_path / "budget.json", today="2026-12-22")
+    ok, msg = b.can_spend(0.04)
+    assert ok
+    c = P.Cost(usd=0.04, total_tokens=1)
+    b.record(c)
+    assert b.spent_today == 0.04
+    ok, msg = b.can_spend(0.07)
+    assert not ok and "cap" in msg.lower()
+    # a fresh budget object reads the same ledger
+    b2 = P.DailyBudget(cap_usd=0.10, path=tmp_path / "budget.json", today="2026-12-22")
+    assert b2.spent_today == 0.04
+    # a new day resets
+    b3 = P.DailyBudget(cap_usd=0.10, path=tmp_path / "budget.json", today="2026-12-23")
+    assert b3.spent_today == 0.0
+
+
+# ---------------------------------------------------------------- actions
+def test_parse_jsonl_basic():
+    batch = A.parse_actions('{"action":"move","x":430,"y":470}\n{"action":"look"}')
+    assert [a.name for a in batch.actions] == ["move", "look"]
+    assert not batch.errors
+    assert batch.had_json
+
+
+def test_parse_fenced_and_prose_objects():
+    text = 'Some thoughts.\n```json\n{"action": "key", "key": "escape"}\n```\n{"action": "look"}'
+    batch = A.parse_actions(text)
+    assert [a.name for a in batch.actions] == ["key", "look"]
+
+
+def test_parse_array_wrapper():
+    batch = A.parse_actions('{"actions": [{"action": "look"}, {"action": "done", "summary": "ok"}]}')
+    assert [a.name for a in batch.actions] == ["look", "done"]
+
+
+def test_batch_stops_at_terminal_action():
+    batch = A.parse_actions('{"action":"look"}\n{"action":"done","summary":"x"}\n{"action":"look"}')
+    assert [a.name for a in batch.actions] == ["look", "done"]
+    assert any("after done" in w for w in batch.warnings)
+
+
+def test_max_batch_limit():
+    lines = "\n".join('{"action":"look"}' for _ in range(20))
+    batch = A.parse_actions(lines)
+    assert len(batch.actions) == 12
+    assert any("longer than 12" in w for w in batch.warnings)
+
+
+def test_unknown_action_is_error():
+    batch = A.parse_actions('{"action":"hack"}')
+    assert not batch.actions
+    assert any("unknown action" in e for e in batch.errors)
+
+
+def test_click_validation_button_and_modifiers():
+    a = A.validate_action("click", {"x": 100, "y": 200, "button": "right", "modifiers": ["shift"]})
+    assert a.args["button"] == "right"
+    assert a.args["modifiers"] == ["shift"]
+    with pytest.raises(ValueError):
+        A.validate_action("click", {"x": 100, "y": 200, "button": "banana"})
+    # out-of-range coordinates are clamped to the 0..1000 grid, not an error
+    a = A.validate_action("click", {"x": 5000, "y": -200})
+    assert a.args["x"] == 1000.0 and a.args["y"] == 0.0
+
+
+def test_hotkey_normalization_and_modifiers():
+    a = A.validate_action("hotkey", {"keys": ["ctrl", "Z"]})
+    assert a.args["keys"] == ["control", "z"]
+    with pytest.raises(ValueError):
+        A.validate_action("hotkey", {"keys": ["shift", "control"]})  # no non-modifier key
+    # cmd is accepted by the action parser; the safety gate blocks it later
+    a = A.validate_action("hotkey", {"keys": ["cmd", "l"]})
+    assert a.args["keys"] == ["cmd", "l"]
+
+
+def test_type_rejects_newline_and_control():
+    with pytest.raises(ValueError):
+        A.validate_action("type", {"text": "a\nb"})
+    with pytest.raises(ValueError):
+        A.validate_action("type", {"text": "a\x00b"})
+    a = A.validate_action("type", {"text": "Add Circle"})
+    assert a.args["text"] == "Add Circle"
+
+
+def test_sequence_items_and_flatten():
+    a = A.validate_action("sequence", {"keys": ["g", "z", ["shift", "d"], "return"]})
+    flat = A.flatten_sequence(a)
+    assert [f.name for f in flat] == ["key", "key", "hotkey", "key"]
+    with pytest.raises(ValueError):
+        A.validate_action("sequence", {"keys": ["x" * 100]})  # too long
+
+
+def test_done_ask_look_say():
+    assert A.validate_action("done", {"summary": "House built"}).args["summary"] == "House built"
+    assert A.validate_action("ask", {"text": "Which?"}).args["text"] == "Which?"
+    assert A.validate_action("look", {"note": "check"}).args == {"note": "check"}
+
+
+# ---------------------------------------------------------------- safety
+def ctx(helper=None, **kw):
+    return S.GateContext(helper=helper, blender_running=True, **kw)
+
+
+def test_hotkey_windows_key_blocked():
+    d = S.check_hotkey(["cmd", "l"], ctx())
+    assert d.blocked
+    d = S.check_hotkey(["control", "option", "delete"], ctx())
+    assert d.blocked
+
+
+def test_hotkey_alt_tab_blocked():
+    d = S.check_hotkey(["option", "tab"], ctx())
+    assert d.blocked
+
+
+def test_hotkey_quit_confirm_and_dirty_open():
+    d = S.check_hotkey(["control", "q"], ctx())
+    assert d.needs_confirmation
+    d = S.check_hotkey(["option", "f4"], ctx())
+    assert d.needs_confirmation
+    d = S.check_hotkey(["control", "n"], ctx(helper={"mode": "OBJECT", "is_dirty": True}))
+    assert d.needs_confirmation
+    d = S.check_hotkey(["control", "n"], ctx(helper={"mode": "OBJECT", "is_dirty": False}))
+    assert d.allowed
+    d = S.check_hotkey(["control", "o"], ctx(helper=None))
+    assert d.needs_confirmation  # helper unavailable -> confirm
+
+
+def test_hotkey_ctrl_n_edit_mode_allowed():
+    d = S.check_hotkey(["control", "n"], ctx(helper={"mode": "EDIT_MESH", "is_dirty": True}))
+    assert d.allowed  # in Edit Mode Ctrl+N is Recalculate Outside
+
+
+def test_hotkey_ctrl_s_overwrite_confirm():
+    tmp = pathlib.Path(__file__).parent / "dummy.blend"
+    tmp.write_text("x")
+    try:
+        d = S.check_hotkey(["control", "s"], ctx(helper={"filepath": str(tmp)}))
+        assert d.needs_confirmation and "overwrite" in d.reason.lower()
+        d = S.check_hotkey(["control", "s"], ctx(helper={"filepath": ""}))
+        assert d.allowed
+    finally:
+        tmp.unlink()
+
+
+def test_delete_all_confirmed():
+    d = S.check_key("x", ctx(helper={"mode": "OBJECT", "object_counts": {"MESH": 3, "LAMP": 1, "CAMERA": 1}, "selected_count": 5}))
+    assert d.needs_confirmation
+    d = S.check_key("x", ctx(helper={"mode": "OBJECT", "object_counts": {"MESH": 1}, "selected_count": 1}))
+    assert d.needs_confirmation
+    d = S.check_key("x", ctx(helper={"mode": "OBJECT", "object_counts": {"MESH": 2}, "selected_count": 1}))
+    assert d.allowed  # not everything selected
+
+
+def test_delete_helper_unavailable_confirms():
+    # helper exists but cannot report what is selected -> confirm
+    d = S.check_key("forwarddelete", ctx(helper={"mode": "OBJECT"}))
+    assert d.needs_confirmation
+
+
+def test_typed_forbidden_and_confirm():
+    assert S.check_type("install add-on please", ctx()).blocked
+    assert S.check_type("powershell -command x", ctx()).blocked
+    assert S.check_type("delete everything", ctx()).needs_confirmation
+    assert S.check_type("Add Cube", ctx()).allowed
+
+
+def test_check_batch_stops_at_first_risky():
+    acts = A.parse_actions('{"action":"key","key":"x"}\n{"action":"key","key":"g"}').actions
+    ds = S.check_batch(acts, ctx(helper={"mode": "OBJECT", "object_counts": {"MESH": 1}, "selected_count": 1}))
+    assert ds[0][1].needs_confirmation
+    assert len(ds) == 1  # nothing after the risky action executes
+
+
+def test_sequence_scan_finds_risky_key():
+    acts = A.parse_actions('{"action":"sequence","keys":["g","x"]}').actions
+    ds = S.check_batch(acts, ctx(helper={"mode": "OBJECT"}))  # helper cannot confirm selection -> confirm
+    assert ds[0][1].needs_confirmation
+
+
+# ---------------------------------------------------------------- skills
+def test_parse_skill_frontmatter():
+    sk = SK.parse_skill("---\nname: house\nsummary: build a house\nwhen: house, roof, door\n---\nbody text", "x.md")
+    assert sk.name == "house"
+    assert sk.when == ["house", "roof", "door"]
+    assert "body text" in sk.render()
+
+
+def test_load_real_skills():
+    skills = SK.load_skills()
+    names = {s.name for s in skills}
+    assert len(skills) >= 14
+    for n in ("house", "map-terrain", "stars-gears", "materials", "selecting", "extrude-inset-bevel"):
+        assert n in names
+
+
+def test_select_skills_relevant():
+    skills = SK.load_skills()
+    picked = SK.select_skills("build a small house with a red roof and a door", skills=skills)
+    names = [s.name for s in picked]
+    assert "house" in names
+    assert len(picked) <= 3
+    star = SK.select_skills("make a 5-point star with a gold material", skills=skills)
+    assert "stars-gears" in [s.name for s in star]
+    mapp = SK.select_skills("build a map with islands and mountains", skills=skills)
+    assert "map-terrain" in [s.name for s in mapp]
+
+
+def test_select_skills_force():
+    skills = SK.load_skills()
+    picked = SK.select_skills("some unrelated text", skills=skills, force=["materials"])
+    assert [s.name for s in picked][0] == "materials"
+
+
+def test_index_text():
+    out = SK.index_text([SK.Skill("a", "A summary", [], "x"), SK.Skill("b", "B summary", [], "y")])
+    assert "a: A summary" in out and "b: B summary" in out
+
+
+# ---------------------------------------------------------------- helper status
+def sample_status():
+    return {
+        "source": "blendvoice_helper",
+        "pid": 1,
+        "timestamp": _dt.datetime.now(_dt.timezone.utc).timestamp(),
+        "blender_version": "2.79 (sub 0)",
+        "window_size": [1350, 681],
+        "mode": "OBJECT",
+        "filepath": "",
+        "is_dirty": True,
+        "render_engine": "BLENDER_RENDER",
+        "active_object": {
+            "name": "Cube",
+            "type": "MESH",
+            "dimensions": [2.0, 2.0, 2.0],
+            "location": [0.0, 0.0, 0.0],
+            "material_info": [{"name": "Material", "diffuse_hex": "#E7E7E7"}],
+            "materials": ["Material"],
+        },
+        "selected_count": 1,
+        "selected_objects": [{"name": "Cube", "type": "MESH", "material_info": [{"name": "Material", "diffuse_hex": "#E7E7E7"}]}],
+        "object_counts": {"MESH": 1},
+        "scene_objects": [
+            {"name": "Cube", "type": "MESH", "location": [0, 0, 0], "dimensions": [2, 2, 2], "material_info": [{"name": "Material", "diffuse_hex": "#E7E7E7"}]},
+        ],
+        "areas": [
+            {"type": "VIEW_3D", "x": 0, "y": 0, "width": 867, "height": 907},
+            {"type": "PROPERTIES", "x": 867, "y": 0, "width": 133, "height": 681},
+        ],
+        "cursor": [0.0, 0.0, 0.0],
+        "view3d": {"shading": "SOLID", "perspective": "PERSP", "distance": 14.0},
+        "active_operators": [],
+    }
+
+
+def test_summarize_mentions_material_hex():
+    out = HS.summarize(sample_status())
+    assert "HELPER: Blender 2.79" in out
+    assert "#E7E7E7" in out
+    assert "ACTIVE: Cube [MESH]" in out
+    assert "mat(#E7E7E7)" in out
+
+
+def test_summarize_cursor_warning():
+    s = sample_status()
+    s["cursor"] = [-1.0, 0.5, 0.0]
+    out = HS.summarize(s)
+    assert "CURSOR:" in out and "Snap Cursor to Center" in out
+
+
+def test_summarize_unavailable():
+    assert "unavailable" in HS.summarize(None)
+
+
+def test_areas_normalized_and_find():
+    s = sample_status()
+    areas = HS.areas_normalized(s)
+    assert any(a["type"] == "VIEW_3D" for a in areas)
+    r = HS.find_area(s, "VIEW_3D")
+    # Blender reports the VIEW_3D area taller than the window (extends above the
+    # Info header), so the normalized top edge is negative in the y-down grid.
+    assert r == (0, -332, 642, 1000)
+    assert HS.viewport_center(s) == (321.0, 334.0)
+
+
+def test_read_status_rejects_wrong_pid_and_stale(tmp_path):
+    p = tmp_path / "status.json"
+    s = sample_status()
+    s["pid"] = 77
+    p.write_text(__import__("json").dumps(s))
+    assert HS.read_status(pid=1, path=p, max_age_s=60) is None  # pid mismatch
+    s["timestamp"] = time_now = _dt.datetime.now(_dt.timezone.utc).timestamp() - 500
+    p.write_text(__import__("json").dumps(s))
+    assert HS.read_status(pid=77, path=p, max_age_s=10) is None  # stale
+    s["timestamp"] = _dt.datetime.now(_dt.timezone.utc).timestamp()
+    p.write_text(__import__("json").dumps(s))
+    got = HS.read_status(pid=77, path=p, max_age_s=60)
+    assert got and got["pid"] == 77
+
+
+# ---------------------------------------------------------------- model adapter
+def test_data_url_and_user_content():
+    url = MA.data_url(b"abc")
+    assert url.startswith("data:image/jpeg;base64,")
+    blocks = MA.user_content("hello", [b"img"])
+    assert blocks[0] == {"type": "text", "text": "hello"}
+    assert blocks[1]["type"] == "image_url"
+    assert blocks[1]["image_url"]["detail"] == "high"
+
+
+def test_deepseek_payload_thinking_disabled():
+    ad = MA.DeepSeekAdapter("deepseek-flash", "k", "https://api.deepseek.com")
+    p = ad.payload([{"role": "user", "content": "hi"}], 700)
+    assert p["thinking"] == {"type": "disabled"}
+    assert p["stream_options"] == {"include_usage": True}
+    assert p["stream"] is True
+    assert ad.endpoint().endswith("/chat/completions")
+
+
+def test_headers_auth():
+    ad = MA.VisionAdapter("m", "secret", "https://host")
+    assert ad.headers()["authorization"] == "Bearer secret"
+    assert ad.vendor == "openai-compatible"
+    ad2 = MA.VisionAdapter("m", None, "https://api.deepseek.com")
+    assert "authorization" not in ad2.headers()
+    assert ad2.vendor == "deepseek"
+
+
+def test_create_adapter_key_routing(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-key")
+    monkeypatch.delenv("BLENDVOICE_API_KEY", raising=False)
+    from blendvoice.config import Config
+
+    cfg = Config(base_url="https://api.deepseek.com", model="deepseek-flash")
+    ad = MA.create_adapter(cfg)
+    assert isinstance(ad, MA.DeepSeekAdapter)
+    # deepseek key is used only for the official host
+    cfg2 = Config(base_url="https://notdeepseek.example.com", model="deepseek-flash")
+    monkeypatch.setenv("BLENDVOICE_API_KEY", "bv-key")
+    ad2 = MA.create_adapter(cfg2)
+    assert ad2._key == "bv-key"
+    assert ad2._key != "ds-key"
+    cfg3 = Config(base_url="https://other.example.com", adapter="generic", model="gpt-x")
+    ad3 = MA.create_adapter(cfg3)
+    assert isinstance(ad3, MA.GenericVisionAdapter)
+    assert ad3.model == "gpt-x"
+
+
+def test_cost_estimated_when_no_usage():
+    ad = MA.VisionAdapter("m", "k", "https://host")
+    c = ad.cost(usage=None, estimated_input_chars=4000, estimated_output_chars=700)
+    assert c.estimated is True
+    assert c.usd > 0
+
+
+def test_stream_requires_key():
+    ad = MA.VisionAdapter("m", None, "https://host")
+    import asyncio
+
+    async def go():
+        async for _ in ad.stream([{"role": "user", "content": "x"}], max_tokens=10):
+            pass
+
+    loop = asyncio.new_event_loop()
+    try:
+        with pytest.raises(MA.ModelError):
+            loop.run_until_complete(go())
+    finally:
+        loop.close()

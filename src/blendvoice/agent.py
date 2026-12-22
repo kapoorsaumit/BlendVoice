@@ -1,0 +1,1266 @@
+"""The BlendVoice agent loop.
+
+One worker thread runs an asyncio loop that alternately
+  1. captures the Blender window and reads the optional helper status,
+  2. asks the vision model for a short JSONL action batch (streaming),
+  3. parses, cost-accounts and safety-checks the batch,
+  4. executes it with real mouse/keyboard input (foreground-locked),
+and repeats until done/ask/stop, a limit is hit, or the user takes over.
+
+Limits: 40 model turns by default, at most 3 screenshots in context, text
+history trimmed by budget. The same failing attempt twice -> a "change your
+method" warning; three times -> the run stops and reports.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+from PIL import ImageChops
+
+from .actions import Action, ActionParseError, ParsedBatch, flatten_sequence, parse_actions
+from .config import HELPER_SCRIPT, Config
+from .coords import FrameGeometry, norm_to_screen
+from .helper_status import read_status, summarize
+from .input_ctl import FocusLost, InputBlocked, InputController, StopRequested
+from .model_adapter import Cost, ModelError, VisionAdapter, create_adapter, user_content
+from .pricing import DailyBudget, estimate_upper_bound
+from .prompt import build_system_prompt, observation_text
+from .safety import GateContext, check_action
+from .skills import Skill, load_skills, select_skills
+from .windows import (
+    BlenderWindow,
+    capture_blender_window,
+    discover_blender,
+    find_blender_window,
+    focus_window,
+    image_to_jpeg,
+    is_blender_foreground,
+    launch_blender,
+)
+
+STATES = ("idle", "running", "waiting_input", "awaiting_confirm", "paused", "stopped", "done", "error")
+TERMINAL = {"idle", "stopped", "done", "error"}
+
+# A frame counts as changed when more than this fraction of pixels differ by
+# more than the brightness level below.
+_FRAME_DIFF_FRACTION = 0.0004
+_FRAME_DIFF_LEVEL = 10
+
+
+class CorrectionRequested(Exception):
+    """A user correction arrived; stop at a safe point and re-plan."""
+
+
+class RunStopped(Exception):
+    def __init__(self, state: str, detail: str):
+        super().__init__(detail)
+        self.state = state
+        self.detail = detail
+
+
+def frame_changed(a, b, fraction: float = _FRAME_DIFF_FRACTION, level: int = _FRAME_DIFF_LEVEL) -> bool:
+    """True when two PIL frames differ visibly (fraction of pixels)."""
+    if a is None or b is None:
+        return True
+    if a.size != b.size:
+        return True
+    ga = a.convert("L")
+    gb = b.convert("L")
+    diff = ImageChops.difference(ga, gb)
+    hist = diff.histogram()
+    total = float(ga.size[0] * ga.size[1]) or 1.0
+    changed = sum(hist[level + 1 :]) / total
+    return changed > fraction
+
+
+def frame_diff_fraction(a, b, level: int = _FRAME_DIFF_LEVEL) -> float:
+    if a is None or b is None or a.size != b.size:
+        return 1.0
+    ga, gb = a.convert("L"), b.convert("L")
+    hist = ImageChops.difference(ga, gb).histogram()
+    return sum(hist[level + 1 :]) / float(ga.size[0] * ga.size[1] or 1)
+
+
+@dataclass
+class FailureNote:
+    level: int
+    message: str
+    key: str
+
+
+class FailureTracker:
+    """Counts consecutive identical failures: 2 -> change method, 3 -> stop."""
+
+    def __init__(self) -> None:
+        self.last_key: str | None = None
+        self.count = 0
+
+    def record(self, key: str, message: str) -> FailureNote:
+        if key == self.last_key:
+            self.count += 1
+        else:
+            self.last_key = key
+            self.count = 1
+        text = message
+        if self.count == 2:
+            text += (
+                " This is the SECOND time the same attempt failed. Do not repeat it:"
+                " change your method (different menu or operator search, different coordinates,"
+                " zoom/frame the view, or undo and rebuild)."
+            )
+        elif self.count >= 3:
+            text += f" The same attempt failed {self.count} times; stopping and reporting."
+        return FailureNote(level=self.count, message=text, key=key)
+
+    def reset(self) -> None:
+        self.last_key = None
+        self.count = 0
+
+
+@dataclass
+class Frame:
+    img: Any  # PIL image of the Blender client area
+    jpeg: bytes
+    image_size: tuple[int, int]  # size the model sees (JPEG)
+    geo: FrameGeometry
+    win: BlenderWindow
+    method: str
+    at: float = field(default_factory=time.time)
+
+
+class Callbacks:
+    """UI hooks. Every method is optional; the worker thread calls them."""
+
+    def on_state(self, state: str, detail: str = "") -> None: ...
+    def on_transcript(self, role: str, text: str) -> None: ...
+    def on_action(self, text: str) -> None: ...
+    def on_cost(self, info: dict) -> None: ...
+    def on_turn(self, turn: int, max_turns: int) -> None: ...
+    def on_speak(self, text: str) -> None: ...
+    def confirm(self, question: str) -> bool: return False
+
+
+class Agent:
+    def __init__(
+        self,
+        config: Config | None = None,
+        callbacks: Callbacks | None = None,
+        adapter: VisionAdapter | None = None,
+        controller: InputController | None = None,
+        budget: DailyBudget | None = None,
+        skills: list[Skill] | None = None,
+    ):
+        self.config = config or Config()
+        self.cb: Callbacks = callbacks or Callbacks()
+        self._injected_adapter = adapter
+        self.adapter: VisionAdapter | None = adapter
+        self.abort_event = threading.Event()
+        self.controller = controller or InputController(self.abort_event)
+        self.budget = budget or DailyBudget(self.config.daily_cap_usd, path=self.config.budget_file)
+        self.skills = skills if skills is not None else load_skills()
+
+        self.state = "idle"
+        self.detail = ""
+        self.task = ""
+        self.turn = 0
+        self.max_turns = self.config.max_turns
+        self.history: list[dict] = []
+        self.total_usd = 0.0
+        self.last_cost: Cost | None = None
+        self.hwnd: int | None = None
+        self.final_summary: str | None = None
+        self.question: str | None = None
+        self.run_id = time.strftime("%Y%m%d-%H%M%S")
+
+        self._lock = threading.RLock()
+        self._stop_event = threading.Event()
+        self._pause_flag = threading.Event()
+        self._resume = threading.Event()
+        self._wake = threading.Event()
+        self._correction_event = threading.Event()
+        self._pending_user: deque[str] = deque()
+        self._thread: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stream_task: asyncio.Task | None = None
+        self._streaming = False
+        self._stop_reason = ""
+        self._current_action_changes = False
+        self._looked_after = False
+        self._record_dir: Path | None = None
+        self._record_count = 0
+        self._recent_notes = ""
+        self._last_say = ""
+        self._user_took_over_since_edit = False
+        self._assistant_edit_count = 0
+        self._frame: Frame | None = None
+        self._prev_frame: Frame | None = None
+        self._prev_change_sig = ""
+        self._prev_change_desc = ""
+        self._batch_feedback: list[str] = []
+        self._batch_had_change = False
+        self._batch_sig = ""
+        self._batch_desc = ""
+        self._failure = FailureTracker()
+        self._verify_summary: str | None = None
+        self._done_once = False
+        self._watch = None
+
+    def set_watch(self, watch: Any) -> None:
+        """Attach the input monitor so BlendVoice's own focus calls can be
+        excluded from user-takeover detection."""
+        self._watch = watch
+
+    def _suppress_takeover(self, seconds: float = 0.6) -> None:
+        if self._watch is not None:
+            try:
+                self._watch.suppress(seconds)
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------ state
+    def _set_state(self, state: str, detail: str = "") -> None:
+        self.state = state
+        self.detail = detail
+        try:
+            self.cb.on_state(state, detail)
+        except Exception:
+            pass
+
+    def _transcript(self, role: str, text: str) -> None:
+        try:
+            self.cb.on_transcript(role, text)
+        except Exception:
+            pass
+
+    def _event(self, kind: str, **data: Any) -> None:
+        if self._record_dir is None:
+            return
+        try:
+            self._record_dir.mkdir(parents=True, exist_ok=True)
+            with (self._record_dir / "events.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"t": round(time.time(), 3), "kind": kind, **data}, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ public control
+    def start_task(self, task: str, record: bool = True) -> None:
+        task = " ".join((task or "").split())
+        if not task:
+            return
+        with self._lock:
+            if self.state not in TERMINAL:
+                # A new instruction while busy is a correction.
+                self._queue_user(task)
+                return
+            self._reset_session(task)
+            self.run_id = time.strftime("%Y%m%d-%H%M%S")
+            base = Path(self.config.record_dir) if self.config.record_dir else self.config.runs_dir
+            if record:
+                self._record_dir = base / self.run_id
+            else:
+                self._record_dir = None
+            self._event("task", task=task)
+            self._set_state("running", "Starting…")
+            self._thread = threading.Thread(target=self._thread_main, name="blendvoice-agent", daemon=True)
+            self._thread.start()
+
+    def _reset_session(self, task: str) -> None:
+        self.task = task
+        self.turn = 0
+        self.history = []
+        self.total_usd = 0.0
+        self.last_cost = None
+        self.final_summary = None
+        self.question = None
+        self._stop_event.clear()
+        self.abort_event.clear()
+        self._pause_flag.clear()
+        self._resume.clear()
+        self._wake.clear()
+        self._correction_event.clear()
+        self._pending_user.clear()
+        self._streaming = False
+        self._stop_reason = ""
+        self._recent_notes = ""
+        self._last_say = ""
+        self._user_took_over_since_edit = False
+        self._assistant_edit_count = 0
+        self._frame = None
+        self._prev_frame = None
+        self._prev_change_sig = ""
+        self._prev_change_desc = ""
+        self._verify_summary = None
+        self._done_once = False
+        self._failure.reset()
+        self._record_count = 0
+
+    def _queue_user(self, text: str) -> None:
+        with self._lock:
+            self._pending_user.append(text)
+            self._correction_event.set()
+            self._wake.set()
+            if self.state == "paused":
+                # A correction while paused resumes into a fresh plan.
+                self._pause_flag.clear()
+                self._resume.set()
+            elif self.state in ("running", "awaiting_confirm"):
+                # Cancel an in-flight model stream; actions stop at the next safe point.
+                if self._streaming and self._loop is not None:
+                    try:
+                        self._loop.call_soon_threadsafe(self._cancel_stream_task)
+                    except Exception:
+                        pass
+
+    def _cancel_stream_task(self) -> None:
+        task = self._stream_task
+        if task is not None and not task.done():
+            task.cancel()
+
+    def submit_text(self, text: str) -> None:
+        """Typed or transcribed user text: task, answer, correction or command."""
+        text = " ".join((text or "").split())
+        if not text:
+            return
+        self._transcript("user", text)
+        low = text.lower().strip(" .!?")
+        # Local control words are handled WITHOUT a model call.
+        if low in ("stop", "cancel", "abort", "stop now", "cancel that", "stop everything"):
+            self.stop("user said stop")
+            return
+        if low in ("pause", "hold", "hold on", "wait a moment", "pause please"):
+            if self.state == "running":
+                self.pause("user said pause")
+            elif self.state in ("idle", "done", "stopped", "error"):
+                self._transcript("system", "Nothing is running.")
+            return
+        if low in ("resume", "continue", "go on", "keep going", "resume please"):
+            if self.state == "paused":
+                self.resume()
+            return
+        with self._lock:
+            if self.state in ("running", "awaiting_confirm", "paused", "waiting_input"):
+                self._event("user", text=text, during=self.state)
+                self._queue_user(text)
+                return
+        self.start_task(text)
+
+    def pause(self, reason: str = "Paused") -> None:
+        if self.state != "running":
+            return
+        self._pause_flag.set()
+        self._set_state("paused", reason + " — Resume re-checks the screen before continuing.")
+        self._event("pause", reason=reason)
+
+    def resume(self) -> None:
+        if self.state != "paused":
+            return
+        self._resume.set()
+        self._wake.set()
+        self._event("resume")
+
+    def stop(self, reason: str = "Stopped by user") -> None:
+        with self._lock:
+            was_active = self.state not in TERMINAL
+            self._stop_reason = reason
+            self._stop_event.set()
+            self.abort_event.set()
+            self._resume.set()
+            self._wake.set()
+            if self._streaming and self._loop is not None:
+                try:
+                    self._loop.call_soon_threadsafe(self._cancel_stream_task)
+                except Exception:
+                    pass
+            self._event("stop", reason=reason)
+            if was_active:
+                # Reflect the stop immediately; release held input in the background.
+                self._set_state("stopped", reason)
+                threading.Thread(target=self._release_inputs, args=(True,), daemon=True).start()
+            else:
+                self._set_state("stopped", "Nothing is running.")
+
+    def _release_inputs(self, cancel_operation: bool) -> None:
+        try:
+            self.controller.release_all(cancel_operation=cancel_operation)
+        except Exception:
+            pass
+
+    def user_takeover(self, kind: str = "") -> None:
+        """Called by the input monitor when the real user touches Blender."""
+        if self.state not in ("running", "awaiting_confirm"):
+            if self.state == "paused":
+                self._user_took_over_since_edit = True
+            return
+        self._user_took_over_since_edit = True
+        self._transcript("system", f"Paused: you used the mouse/keyboard in Blender ({kind}).")
+        self.pause("Paused: you took over the mouse/keyboard")
+        self._event("takeover", kind=kind)
+
+    def note_undo_possible(self) -> bool:
+        """Ctrl+Z is only pressed when the last change was the assistant's."""
+        return self._assistant_edit_count > 0 and not self._user_took_over_since_edit
+
+    @property
+    def busy(self) -> bool:
+        return self.state not in TERMINAL
+
+    def wait(self, timeout: float | None = None) -> str:
+        """Block until the worker thread ends (or timeout). Returns state."""
+        t = self._thread
+        if t is not None:
+            t.join(timeout)
+        return self.state
+
+    # ------------------------------------------------------------------ worker thread
+    def _thread_main(self) -> None:
+        try:
+            asyncio.run(self._run_session())
+        except asyncio.CancelledError:
+            if self._stop_event.is_set():
+                self._finish("stopped", f"Stopped: {self._stop_reason or 'cancelled'}.", speak=False)
+            elif not self.state in TERMINAL:
+                self._finish("error", "Stopped: the model request was cancelled.")
+        except BaseException as exc:  # never let the worker die silently
+            if not isinstance(exc, (SystemExit, KeyboardInterrupt)):
+                self._finish("error", f"Internal error: {type(exc).__name__}: {exc}")
+        finally:
+            self._streaming = False
+            self._loop = None
+            try:
+                self.controller.release_all(cancel_operation=False)
+            except Exception:
+                pass
+            if self.adapter is not None and self._injected_adapter is None:
+                try:
+                    asyncio.run(self.adapter.aclose())
+                except Exception:
+                    pass
+
+    def _finish(self, state: str, detail: str, speak: bool = True) -> None:
+        if state in ("done", "error") or (state == "stopped" and self._stop_event.is_set()):
+            self._set_state(state, detail)
+        else:
+            self._set_state(state, detail)
+        if detail:
+            self._transcript("assistant" if state == "done" else "system", detail)
+            self._event("finish", state=state, detail=detail)
+            if speak:
+                try:
+                    self.cb.on_speak(detail)
+                except Exception:
+                    pass
+
+    # ------------------------------------------------------------------ control checks
+    def _raise_if_stop(self) -> None:
+        if self._stop_event.is_set():
+            raise StopRequested(self._stop_reason or "stop requested")
+
+    def _raise_if_control(self) -> None:
+        self._raise_if_stop()
+        if self._correction_event.is_set() and self._pending_user:
+            raise CorrectionRequested()
+
+    def _sleep(self, seconds: float) -> None:
+        if self._stop_event.wait(seconds):
+            raise StopRequested(self._stop_reason or "stop requested")
+        if self._correction_event.is_set() and self._pending_user:
+            raise CorrectionRequested()
+
+    def _pause_gate(self) -> bool:
+        """Block while Paused. Returns True when the screen changed during the pause."""
+        if not self._pause_flag.is_set():
+            return False
+        self._set_state("paused", "Paused — press Resume (or say resume) to continue.")
+        try:
+            sig = self._capture(tag="paused")
+        except Exception:
+            sig = None
+        while self._pause_flag.is_set():
+            self._raise_if_stop()
+            if self._resume.wait(0.05):
+                break
+            if self._correction_event.is_set() and self._pending_user:
+                # A correction resumes the session.
+                self._pause_flag.clear()
+                break
+        self._resume.clear()
+        self._pause_flag.clear()
+        if self._stop_event.is_set():
+            raise StopRequested(self._stop_reason or "stop requested")
+        self._set_state("running", "Resumed — re-checking the screen.")
+        self._event("resumed")
+        if sig is None:
+            return True
+        try:
+            now = self._capture(tag="resumed")
+        except Exception:
+            return True
+        changed = frame_changed(sig.img, now.img)
+        return changed
+
+    # ------------------------------------------------------------------ capture / helper
+    def _window(self) -> BlenderWindow | None:
+        return find_blender_window(self.hwnd)
+
+    def _capture(self, tag: str = "frame") -> Frame:
+        win = self._window()
+        if win is None:
+            raise RuntimeError("no visible Blender window")
+        img, win, method = capture_blender_window(win.hwnd)
+        self.hwnd = win.hwnd
+        jpeg, image_size, _source = image_to_jpeg(img, self.config.image_max_edge, self.config.jpeg_quality)
+        self._record_count += 1
+        if self._record_dir is not None:
+            try:
+                self._record_dir.mkdir(parents=True, exist_ok=True)
+                name = f"{self._record_count:03d}-{tag}.jpg"
+                (self._record_dir / name).write_bytes(jpeg)
+            except Exception:
+                pass
+        geo = FrameGeometry(image_size=image_size, client_origin=win.client_origin, client_size=win.client_size)
+        frame = Frame(img=img, jpeg=jpeg, image_size=image_size, geo=geo, win=win, method=method)
+        self._frame = frame
+        return frame
+
+    def _fresh_status(self, max_wait: float = 0.5) -> dict | None:
+        """Helper payload for the current Blender pid, waiting briefly for a
+        write that reflects the latest action."""
+        win = self._window()
+        if win is None:
+            return None
+        deadline = time.monotonic() + max_wait
+        while True:
+            self._raise_if_stop()
+            s = read_status(pid=win.pid, max_age_s=1.5)
+            if s is None:
+                return None
+            age = time.time() - float(s.get("timestamp", 0))
+            if age <= 0.45 or time.monotonic() >= deadline:
+                return s
+            time.sleep(0.04)
+
+    # ------------------------------------------------------------------ Blender launch
+    def _wait_for_window(self, timeout: float) -> BlenderWindow | None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self._raise_if_stop()
+            win = self._window()
+            if win is not None and not win.minimized and win.client_size[0] > 200:
+                return win
+            time.sleep(0.2)
+        return None
+
+    def _launch_or_focus(self) -> str:
+        win = self._window()
+        if win is not None:
+            self._suppress_takeover(0.8)
+            ok = focus_window(win.hwnd)
+            self._event("focus", ok=ok, pid=win.pid)
+            return f"Blender 2.79 is already running (pid {win.pid}); " + ("focused it." if ok else "could not bring it to the foreground.")
+        exe = discover_blender()
+        if not exe:
+            return "LAUNCH FAILED: blender.exe not found. Set BLENDVOICE_BLENDER_EXE to the Blender 2.79 executable."
+        import os
+
+        extra = ["--python", str(HELPER_SCRIPT)] if self.config.helper_enabled and HELPER_SCRIPT.is_file() else []
+        env = dict(os.environ)
+        env["BLENDVOICE_STATUS_FILE"] = str(self.config.status_file)
+        try:
+            pid = launch_blender(exe, extra_args=extra, env=env)
+        except Exception as exc:
+            return f"LAUNCH FAILED: {exc}"
+        self._event("launch", exe=exe, pid=pid, helper=bool(extra))
+        win = self._wait_for_window(35.0)
+        if win is None:
+            return f"LAUNCH: started pid {pid} but no Blender window appeared within 35 s."
+        self._suppress_takeover(0.8)
+        focus_window(win.hwnd)
+        # Let Blender finish starting before the first screenshot/keys: keys sent
+        # in the first second can be swallowed by the splash screen. The helper
+        # writes its status once Blender's event loop is running, which is the
+        # readiness signal; without the helper, wait a fixed moment.
+        ready = False
+        if extra:
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                self._raise_if_stop()
+                if read_status(pid=win.pid, max_age_s=10.0) is not None:
+                    ready = True
+                    break
+                time.sleep(0.15)
+        if not ready:
+            time.sleep(2.5)
+        # Blender ignores injected keys for roughly the first second after its
+        # window appears (startup/splash). Real-Blender probes showed the first
+        # keys being swallowed without this settle time.
+        time.sleep(2.0)
+        self._suppress_takeover(0.8)
+        focus_window(win.hwnd)
+        time.sleep(0.5)
+        return (
+            f"Launched Blender 2.79 from {exe} (pid {win.pid}); window {win.client_size[0]}x{win.client_size[1]}. "
+            "Startup finished; dismiss the splash screen with key escape if it is still visible."
+        )
+
+    # ------------------------------------------------------------------ model call
+    async def _call_model(self, messages: list[dict], max_tokens: int) -> str:
+        self._streaming = True
+        self._stream_task = asyncio.current_task()
+        parts: list[str] = []
+        try:
+            async for chunk in self.adapter.stream(messages, max_tokens):
+                if self._stop_event.is_set():
+                    raise StopRequested(self._stop_reason or "stop requested")
+                if self._correction_event.is_set() and self._pending_user:
+                    raise CorrectionRequested()
+                parts.append(chunk)
+            return "".join(parts)
+        except asyncio.CancelledError:
+            if self._stop_event.is_set():
+                raise StopRequested(self._stop_reason or "stop requested") from None
+            if self._correction_event.is_set() and self._pending_user:
+                raise CorrectionRequested() from None
+            raise
+        finally:
+            self._streaming = False
+            self._stream_task = None
+
+    def _estimate_request(self, messages: list[dict]) -> tuple[int, int]:
+        chars = 0
+        images = 0
+        for m in messages:
+            c = m.get("content")
+            if isinstance(c, list):
+                for p in c:
+                    if p.get("type") == "text":
+                        chars += len(p.get("text", ""))
+                    elif p.get("type") == "image_url":
+                        images += 1
+            elif isinstance(c, str):
+                chars += len(c)
+        return chars, images
+
+    def _build_messages(self, system: str) -> list[dict]:
+        """system + trimmed history. Only the newest 3 screenshots are kept."""
+        entries = self.history
+        # Keep the first task entry plus as much recent text as fits ~20k chars.
+        budget = 20000
+        kept_rev: list[int] = []
+        used = len(entries[0]["text"]) if entries else 0
+        for i in range(len(entries) - 1, 0, -1):
+            size = len(entries[i].get("text", ""))
+            if len(kept_rev) >= 3 and used + size > budget:
+                break
+            used += size
+            kept_rev.append(i)
+        idxs = [0] + sorted(kept_rev)
+        # Screenshot budget: newest 3 images across the kept entries.
+        img_budget = self.config.max_images_in_context
+        img_ids: set[int] = set()
+        for i in reversed(idxs):
+            if entries[i].get("jpeg") is not None and img_budget > 0:
+                img_ids.add(i)
+                img_budget -= 1
+        messages: list[dict] = [{"role": "system", "content": system}]
+        for i in idxs:
+            e = entries[i]
+            if e["role"] == "assistant":
+                messages.append({"role": "assistant", "content": e["text"]})
+            else:
+                if i in img_ids:
+                    content = user_content(e["text"], [e["jpeg"]])
+                else:
+                    content = e["text"]
+                messages.append({"role": "user", "content": content})
+        return messages
+
+    # ------------------------------------------------------------------ session
+    def _finish_from_exception(self, exc: BaseException) -> None:
+        if isinstance(exc, StopRequested):
+            reason = self._stop_reason or str(exc) or "Stopped"
+            self._finish("stopped", f"Stopped: {reason}.", speak=False)
+        elif isinstance(exc, RunStopped):
+            self._finish(exc.state, exc.detail)
+        else:
+            self._finish("error", f"Stopped after an error: {type(exc).__name__}: {exc}")
+
+    async def _run_session(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self.max_turns = self.config.max_turns
+        self._stream_task = None
+        inject = self._injected_adapter is not None
+        if inject:
+            self.adapter = self._injected_adapter
+        else:
+            self.adapter = create_adapter(self.config)
+        try:
+            if self.adapter is None or not getattr(self.adapter, "_key", "x"):
+                self._finish(
+                    "error",
+                    "No API key. Set DEEPSEEK_API_KEY in your environment (or BLENDVOICE_API_KEY for a custom base URL) and start BlendVoice again.",
+                )
+                return
+            self.history = [{"role": "user", "text": f"USER TASK: {self.task}", "jpeg": None}]
+            feedback: list[str] = []
+            user_lines: list[str] = []
+            while True:
+                self._raise_if_stop()
+                # ---- consume user corrections / answers queued while working
+                lines = self._drain_user()
+                if lines:
+                    user_lines.extend("USER CORRECTION: " + ln for ln in lines)
+                    feedback.append("The user sent a correction; any remaining planned actions were cancelled at a safe point.")
+                    self._verify_summary = None
+                if self.turn >= self.max_turns:
+                    raise RunStopped(
+                        "stopped",
+                        f"Reached the {self.max_turns}-turn limit without a verified done. Last notes: " + (" | ".join(feedback[-3:]) or "none"),
+                    )
+                # ---- Blender must exist
+                win = self._window()
+                if win is None or win.minimized or win.client_size[0] < 200:
+                    if win is not None and win.minimized:
+                        focus_window(win.hwnd)
+                    else:
+                        self._set_state("running", "Launching Blender 2.79…")
+                        msg = self._launch_or_focus()
+                        self._event("auto_launch", msg=msg)
+                        win = self._window()
+                        if win is None or win.minimized:
+                            raise RunStopped("error", f"Blender is not available: {msg}")
+                # ---- pause before planning
+                if self._pause_flag.is_set():
+                    self._pause_gate()
+                    self._raise_if_control()
+                verifying = self._verify_summary is not None
+                if verifying:
+                    claim = self._verify_summary or ""
+                    self._verify_summary = None
+                    frame = self._capture(tag="verification")
+                    self._prev_frame = frame
+                    self._prev_change_sig = ""
+                    self._prev_change_desc = ""
+                    status = self._fresh_status(0.5)
+                    helper_txt = summarize(status)
+                    obs = observation_text(
+                        task=self.task,
+                        turn=min(self.turn + 1, self.max_turns),
+                        max_turns=self.max_turns,
+                        helper_summary=helper_txt,
+                        feedback=feedback,
+                        user_lines=user_lines,
+                        window_line=f"{frame.win.client_size[0]}x{frame.win.client_size[1]} client px",
+                        history_note=(
+                            f"VERIFICATION TURN. You emitted done with summary: {claim!r}. This screenshot was taken FRESH after that claim. "
+                            "Check it against the task. If the requested result is truly visible, reply ONLY with "
+                            '{"action":"done","summary":"<what you verified>"}. If anything is missing or wrong, reply with corrective actions.'
+                        ),
+                    )
+                    feedback = []
+                    user_lines = []
+                else:
+                    frame = self._capture(tag=f"turn-{self.turn + 1:03d}-before")
+                    # ---- "no visible change" failure detection for the previous batch
+                    if self._prev_frame is not None and self._prev_change_sig:
+                        if not frame_changed(self._prev_frame.img, frame.img):
+                            note = self._failure.record(
+                                "nochange:" + self._prev_change_sig,
+                                f"No visible change after {self._prev_change_desc}.",
+                            )
+                            feedback.append(note.message)
+                            self._event("failure", key=note.key, level=note.level)
+                            if note.level >= 3:
+                                raise RunStopped("stopped", note.message)
+                    self._prev_frame = frame
+                    self._prev_change_sig = ""
+                    self._prev_change_desc = ""
+                    status = self._fresh_status(0.6)
+                    helper_txt = summarize(status)
+                    obs = observation_text(
+                        task=self.task,
+                        turn=self.turn + 1,
+                        max_turns=self.max_turns,
+                        helper_summary=helper_txt,
+                        feedback=feedback,
+                        user_lines=user_lines,
+                        window_line=f"{frame.win.client_size[0]}x{frame.win.client_size[1]} client px, image {frame.image_size[0]}x{frame.image_size[1]}, capture={frame.method}",
+                    )
+                    feedback = []
+                    user_lines = []
+                self.history.append({"role": "user", "text": obs, "jpeg": frame.jpeg})
+                skills = select_skills(self.task, self._recent_notes, self.skills, max_skills=3)
+                system = build_system_prompt(skills, self.skills)
+                messages = self._build_messages(system)
+                chars, images = self._estimate_request(messages)
+                preflight = estimate_upper_bound(chars, images, self.config.max_output_tokens)
+                ok, why = self.budget.can_spend(preflight)
+                if not ok:
+                    raise RunStopped("stopped", why)
+                self.turn += 1
+                self._set_state("running", f"Thinking… turn {self.turn}/{self.max_turns}")
+                try:
+                    self.cb.on_turn(self.turn, self.max_turns)
+                except Exception:
+                    pass
+                self._event("request", turn=self.turn, chars=chars, images=images, skills=[s.name for s in skills], verifying=verifying)
+                text = ""
+                attempts = 0
+                while True:
+                    attempts += 1
+                    try:
+                        text = await self._call_model(messages, self.config.max_output_tokens)
+                        break
+                    except ModelError as exc:
+                        self._event("model_error", message=str(exc), status=exc.status, attempt=attempts)
+                        if exc.retryable and attempts < 2:
+                            await asyncio.sleep(1.2)
+                            self._raise_if_control()
+                            continue
+                        raise RunStopped("error", f"Model request failed: {exc}") from None
+                # ---- cost
+                cost = self.adapter.cost(estimated_input_chars=chars, estimated_output_chars=len(text))
+                self.last_cost = cost
+                self.total_usd += cost.usd
+                try:
+                    self.budget.record(cost, purpose=f"turn-{self.turn}")
+                except Exception:
+                    pass
+                self._emit_cost(cost)
+                self._event("reply", turn=self.turn, text=text, cost=cost.as_dict())
+                # ---- parse
+                parsed = parse_actions(text)
+                if not parsed.actions:
+                    self._append_assistant(text or "(empty reply)")
+                    err = " | ".join(parsed.errors[:3]) or "empty reply"
+                    key = "format:" + err[:50]
+                    note = self._failure.record(key, f"Your reply could not be used: {err}.")
+                    msg = (
+                        "FORMAT ERROR: reply ONLY with JSON Lines, one object per line, using the allowed actions. "
+                        "Example: {\"action\": \"look\"}"
+                    )
+                    if note.level >= 2:
+                        msg += " " + note.message
+                    if note.level >= 3:
+                        raise RunStopped("stopped", note.message)
+                    feedback.append(msg)
+                    self._event("failure", key=note.key, level=note.level)
+                    continue
+                self._append_assistant(text)
+                if parsed.errors:
+                    feedback.append("Some actions were invalid and skipped: " + " | ".join(parsed.errors[:3]))
+                if parsed.warnings:
+                    feedback.extend("Note: " + w for w in parsed.warnings[:2])
+                # ---- execute
+                self._batch_feedback = []
+                terminal: Action | None = None
+                try:
+                    terminal = self._execute_batch(parsed.actions, frame, verifying)
+                except CorrectionRequested:
+                    feedback.extend(self._batch_feedback)
+                    feedback.append("Correction received mid-batch: remaining actions were not executed.")
+                    self._prev_change_sig = ""
+                    self._prev_frame = None
+                    continue
+                except RunStopped:
+                    raise
+                feedback.extend(self._batch_feedback)
+                # remember what (if anything) should have changed, for next-turn detection
+                self._prev_change_sig = self._batch_sig
+                self._prev_change_desc = self._batch_desc
+                self._prev_frame = frame if not self._looked_after else self._frame
+                if terminal is not None and terminal.name == "done":
+                    summary = str(terminal.args.get("summary", "Done."))
+                    if verifying:
+                        self.final_summary = summary
+                        raise RunStopped("done", summary)
+
+                    # First "done": require a fresh screenshot verification turn.
+                    self._verify_summary = summary
+                    self._done_once = True
+                    self._recent_notes += " " + summary
+                    self._transcript("assistant", f"Claimed done: {summary} — verifying with a fresh screenshot…")
+                    self._event("verify", summary=summary)
+                    continue
+                if self._stop_event.is_set():
+                    raise StopRequested(self._stop_reason or "stop requested")
+        except (StopRequested, RunStopped) as exc:
+            self._finish_from_exception(exc)
+        except Exception as exc:
+            self._finish("error", f"Stopped after an error: {type(exc).__name__}: {exc}")
+
+    def _append_assistant(self, text: str) -> None:
+        self.history.append({"role": "assistant", "text": text})
+        # keep model prose for keyword-based skill selection
+        self._recent_notes = (self._recent_notes + " " + text)[-3000:]
+
+    def _emit_cost(self, cost: Cost) -> None:
+        info = {
+            "usd": cost.usd,
+            "total_usd": self.total_usd,
+            "spent_today": self.budget.spent_today,
+            "cap": self.budget.cap_usd,
+            "remaining": self.budget.remaining,
+            "peak": cost.peak,
+            "estimated": cost.estimated,
+            "tokens": cost.total_tokens,
+            "prompt": cost.prompt_tokens,
+            "completion": cost.completion_tokens,
+        }
+        try:
+            self.cb.on_cost(info)
+        except Exception:
+            pass
+
+    def _drain_user(self) -> list[str]:
+        with self._lock:
+            lines = list(self._pending_user)
+            self._pending_user.clear()
+            self._correction_event.clear()
+            return lines
+
+    # ------------------------------------------------------------------ batch execution
+    def _execute_batch(self, actions: list[Action], frame: Frame, verifying: bool = False) -> Action | None:
+        self._batch_feedback = []
+        self._batch_had_change = False
+        self._batch_sig = ""
+        self._batch_desc = ""
+        self._looked_after = False
+        terminal: Action | None = None
+        for idx, action in enumerate(actions):
+            self._raise_if_stop()
+            if self._correction_event.is_set() and self._pending_user:
+                raise CorrectionRequested()
+            if self._pause_flag.is_set():
+                changed = self._pause_gate()
+                self._raise_if_control()
+                if changed:
+                    self._batch_feedback.append(
+                        "Resumed after Pause: the Blender window changed while paused, so the remaining planned actions were discarded and a fresh screenshot follows."
+                    )
+                    self._prev_frame = None
+                    break
+            name = action.name
+            try:
+                self.cb.on_action(action.brief())
+            except Exception:
+                pass
+            self._event("action", turn=self.turn, action=action.to_json())
+
+            if name == "say":
+                text = action.args["text"]
+                self._last_say = text
+                self._transcript("assistant", text)
+                try:
+                    self.cb.on_speak(text)
+                except Exception:
+                    pass
+                self._batch_feedback.append(f'Said to user: "{text}"')
+                continue
+
+            if name == "ask":
+                q = action.args["text"]
+                self._transcript("assistant", q)
+                try:
+                    self.cb.on_speak(q)
+                except Exception:
+                    pass
+                self.question = q
+                answer = self._wait_for_answer(q)
+                self.question = None
+                self._batch_feedback.append(f'You asked: "{q}"')
+                self._batch_feedback.append(f"USER ANSWER: {answer}")
+                self._event("answer", question=q, answer=answer)
+                break
+
+            if name == "done":
+                terminal = action
+                break
+
+            if name == "look":
+                lf = self._capture(tag=f"turn-{self.turn:03d}-look-{idx + 1}")
+                frame = lf
+                self._frame = lf
+                self._prev_frame = lf
+                self._prev_change_sig = ""
+                self._prev_change_desc = ""
+                self._looked_after = True
+                # The fresh frame already shows the effect of earlier actions;
+                # do not judge "no visible change" again on the next turn.
+                self._batch_sig = ""
+                self._batch_desc = ""
+                if action.args.get("note"):
+                    self._recent_notes = (self._recent_notes + " " + str(action.args["note"]))[-3000:]
+                self._batch_feedback.append("look: fresh screenshot taken; it is attached to your next turn.")
+                if idx + 1 < len(actions):
+                    self._batch_feedback.append("Batch stopped at look: actions listed after look were not executed.")
+                break
+
+            # ---- input / control actions
+            if name in ("launch_blender", "focus"):
+                msg = self._handle_control(name)
+                self._batch_feedback.append(msg)
+                if name == "launch_blender":
+                    frame = self._capture(tag="after-launch")
+                    self._looked_after = True
+                continue
+
+            # Geometry guard: pointer actions must match the screenshot the model saw.
+            cur = self._window()
+            if cur is None:
+                self._batch_feedback.append("Blender window disappeared; remaining actions were discarded.")
+                break
+            if cur.client_origin != frame.geo.client_origin or cur.client_size != frame.geo.client_size:
+                self._batch_feedback.append(
+                    "The Blender window moved or resized since the screenshot; remaining actions were discarded. A fresh screenshot follows."
+                )
+                self._prev_frame = None
+                break
+
+            # ---- safety gate with fresh helper facts
+            status = self._fresh_status(0.4)
+            ctx = GateContext(helper=status, blender_running=True)
+            decision = check_action(action, ctx)
+            if decision.blocked:
+                note = self._failure.record("blocked:" + action.brief()[:70], f"BLOCKED by the safety gate: {decision.reason} No input was sent.")
+                self._batch_feedback.append(note.message)
+                self._event("failure", key=note.key, level=note.level, blocked=True)
+                if note.level >= 3:
+                    raise RunStopped("stopped", note.message)
+                break
+            if decision.needs_confirmation:
+                self._set_state("awaiting_confirm", decision.question or decision.reason)
+                self._event("confirm_request", reason=decision.reason, question=decision.question)
+                try:
+                    ok = bool(self.cb.confirm(decision.question or f"{decision.reason} Continue?"))
+                finally:
+                    if not self._stop_event.is_set() and self.state == "awaiting_confirm":
+                        self._set_state("running", "Resumed after confirmation.")
+                self._event("confirm_result", ok=ok)
+                if self._stop_event.is_set():
+                    raise StopRequested(self._stop_reason or "stop requested")
+                if self._correction_event.is_set() and self._pending_user:
+                    self._batch_feedback.append("The confirmation was cancelled because a new user message arrived; remaining actions were discarded.")
+                    raise CorrectionRequested()
+                if not ok:
+                    self._batch_feedback.append(
+                        f"USER DENIED the confirmation ({decision.reason}). The action was NOT executed. Do not retry it; choose another approach or ask the user."
+                    )
+                    break
+                # The dialog took focus: bring Blender back and re-check the state.
+                self._suppress_takeover(0.8)
+                if not focus_window(self.hwnd):
+                    self._batch_feedback.append("Could not bring Blender back to the foreground after confirmation; the action was NOT executed.")
+                    break
+                time.sleep(0.15)
+                status2 = self._fresh_status(0.4)
+                d2 = check_action(action, GateContext(helper=status2, blender_running=True))
+                if d2.kind != "allow":
+                    self._batch_feedback.append(f"After confirmation the situation changed ({d2.reason}); the action was NOT executed.")
+                    break
+                self._batch_feedback.append(f"User CONFIRMED: {decision.reason}")
+
+            if name not in ("move", "click", "double_click", "right_click", "drag", "scroll", "key", "hotkey", "type", "sequence", "wait_until_changed"):
+                self._batch_feedback.append(f"Action {name} is not executable.")
+                break
+
+            self._note_change_candidate(action)
+            try:
+                msg = self._run_input(action, frame)
+            except FocusLost as exc:
+                note = self._failure.record(
+                    "focus:" + action.brief()[:60],
+                    f"NOT SENT: {exc}. Nothing was typed into another app. Use focus (or ask the user to click Blender) and look before retrying.",
+                )
+                self._batch_feedback.append(note.message)
+                self._event("failure", key=note.key, level=note.level)
+                if note.level >= 3:
+                    raise RunStopped("stopped", note.message)
+                break
+            except (InputBlocked, ValueError) as exc:
+                note = self._failure.record("input:" + action.brief()[:60], f"Input failed for {action.brief()}: {exc}.")
+                self._batch_feedback.append(note.message)
+                self._event("failure", key=note.key, level=note.level)
+                if note.level >= 3:
+                    raise RunStopped("stopped", note.message)
+                break
+            if self._current_action_changes and name not in ("move", "wait_until_changed"):
+                # The last change is now the assistant's (undo becomes allowed
+                # until the user takes over again).
+                self._assistant_edit_count += 1
+                self._user_took_over_since_edit = False
+            if msg:
+                self._batch_feedback.append(msg)
+            self._event("action_result", turn=self.turn, action=action.name, result=msg[:200])
+            self._try_sleep(0.09)
+        return terminal
+
+    def _try_sleep(self, seconds: float) -> None:
+        if self._stop_event.wait(seconds):
+            raise StopRequested(self._stop_reason or "stop requested")
+        if self._correction_event.is_set() and self._pending_user:
+            raise CorrectionRequested()
+
+    def _note_change_candidate(self, action: Action) -> None:
+        """Track whether a batch contains an action that should visibly change
+        the Blender window (used to detect do-nothing attempts)."""
+        name = action.name
+        changes = False
+        self._current_action_changes = False
+        if name in ("click", "double_click", "right_click", "drag", "scroll", "type"):
+            changes = True
+        elif name == "key" and action.args.get("key") not in ("escape",):
+            changes = True
+        elif name == "hotkey":
+            mains = [k for k in action.args.get("keys", []) if k not in ("control", "shift", "option", "rightcontrol", "rightshift", "rightoption")]
+            if mains and mains != ["escape"]:
+                changes = True
+        elif name == "sequence":
+            for sub in flatten_sequence(action):
+                if sub.name == "hotkey" or (sub.name == "key" and sub.args.get("key") != "escape"):
+                    changes = True
+                    break
+        elif name == "wait_until_changed":
+            changes = False  # handled by its own timeout
+        if changes:
+            self._current_action_changes = True
+            self._batch_had_change = True
+            if not self._batch_sig:
+                self._batch_sig = action.brief()[:80]
+                self._batch_desc = action.brief()[:100]
+            elif len(self._batch_desc) < 90:
+                self._batch_desc += "; " + action.brief()[:40]
+
+    def _handle_control(self, name: str) -> str:
+        if name == "focus":
+            win = self._window()
+            if win is None:
+                return "Focus failed: no Blender window. Use launch_blender."
+            self._suppress_takeover(0.8)
+            ok = focus_window(win.hwnd)
+            self._event("focus", ok=ok)
+            return "Blender is now the foreground window." if ok else "Focus failed: could not bring Blender to the foreground."
+        return self._launch_or_focus()
+
+    def _wait_for_answer(self, question: str) -> str:
+        self._set_state("waiting_input", question)
+        self._event("ask", question=question)
+        while True:
+            self._raise_if_stop()
+            with self._lock:
+                if self._pending_user:
+                    answer = self._pending_user.popleft()
+                    self._correction_event.clear() if not self._pending_user else None
+                    self._set_state("running", "Answer received.")
+                    return answer
+            self._wake.wait(0.05)
+            self._wake.clear()
+
+    # ------------------------------------------------------------------ input primitives
+    def _screen(self, nx: float, ny: float, frame: Frame) -> tuple[float, float]:
+        return norm_to_screen(nx, ny, frame.geo)
+
+    def _run_input(self, action: Action, frame: Frame) -> str:
+        c = self.controller
+        c.hwnd = frame.win.hwnd
+        name = action.name
+        a = action.args
+        if name == "move":
+            x, y = self._screen(a["x"], a["y"], frame)
+            c.move(x, y)
+            return ""
+        if name in ("click", "double_click", "right_click"):
+            x, y = self._screen(a["x"], a["y"], frame)
+            if name == "click":
+                c.click(x, y, button=a.get("button", "left"), count=1, modifiers=a.get("modifiers"))
+                return ""
+            if name == "double_click":
+                c.click(x, y, button="left", count=2, modifiers=a.get("modifiers"))
+                return ""
+            c.click(x, y, button="right", count=1, modifiers=a.get("modifiers"))
+            return ""
+        if name == "drag":
+            x1, y1 = self._screen(a["x1"], a["y1"], frame)
+            x2, y2 = self._screen(a["x2"], a["y2"], frame)
+            c.drag(x1, y1, x2, y2, duration_ms=a.get("duration_ms", 450), button=a.get("button", "left"), modifiers=a.get("modifiers"))
+            return ""
+        if name == "scroll":
+            x, y = self._screen(a["x"], a["y"], frame)
+            c.scroll(x, y, dy=a.get("dy", 0), dx=a.get("dx", 0))
+            return ""
+        if name == "key":
+            for n in range(int(a.get("repeat", 1))):
+                self._raise_if_control()
+                c.key(a["key"], hold_ms=a.get("hold_ms", 35))
+                if n + 1 < int(a.get("repeat", 1)):
+                    self._try_sleep(0.07)
+            return ""
+        if name == "hotkey":
+            keys = a["keys"]
+            if "control" in keys and "z" in keys and not any(k in keys for k in ("shift", "option")):
+                # Undo: only when the last change was ours.
+                if not self.note_undo_possible():
+                    return "Ctrl+Z was NOT pressed: the last change was not made by BlendVoice (or the user has taken over since), so undo is left to the user."
+            c.hotkey(keys, hold_ms=a.get("hold_ms", 40))
+            if "control" in keys and ("z" in keys or "y" in keys):
+                self._assistant_edit_count = max(0, self._assistant_edit_count - 1)
+            return ""
+        if name == "type":
+            c.type_text(a["text"])
+            return ""
+        if name == "sequence":
+            for i, sub in enumerate(flatten_sequence(action)):
+                self._raise_if_control()
+                if self._pause_flag.is_set():
+                    if self._pause_gate():
+                        return "Paused mid-sequence and the screen changed on resume: the rest of the sequence was NOT executed."
+                if sub.name == "hotkey":
+                    c.hotkey(sub.args["keys"], hold_ms=sub.args.get("hold_ms", 35))
+                else:
+                    c.key(sub.args["key"], hold_ms=sub.args.get("hold_ms", 30))
+                if i + 1 < len(a["keys"]):
+                    self._try_sleep(0.035)
+            return f"sequence of {len(a['keys'])} keys sent."
+        if name == "wait_until_changed":
+            return self._wait_until_changed(frame, int(a.get("timeout_ms", 5000)), int(a.get("settle_ms", 220)))
+        raise ValueError(f"unsupported action {name}")
+
+    def _wait_until_changed(self, frame: Frame, timeout_ms: int, settle_ms: int) -> str:
+        baseline = frame.img
+        started = time.monotonic()
+        deadline = started + timeout_ms / 1000.0
+        changed_at: float | None = None
+        while time.monotonic() < deadline:
+            self._raise_if_control()
+            time.sleep(0.09)
+            try:
+                cur = self._capture(tag="wait")
+            except Exception as exc:
+                return f"wait_until_changed: capture failed ({exc})."
+            if changed_at is None:
+                if frame_changed(baseline, cur.img):
+                    changed_at = time.monotonic()
+                    baseline = cur.img
+            else:
+                if frame_changed(baseline, cur.img):
+                    changed_at = time.monotonic()
+                baseline = cur.img
+                if (time.monotonic() - changed_at) * 1000 >= settle_ms:
+                    return f"wait_until_changed: the window changed after {int((changed_at - started) * 1000)} ms and settled."
+        if changed_at is not None:
+            return "wait_until_changed: the window changed but did not settle before the timeout; look before acting."
+        # A passive poll is not a failed attempt: report it and let the planner
+        # look and decide (the turn limit still bounds a planner that only waits).
+        self._event("wait_timeout", timeout_ms=timeout_ms)
+        return (
+            f"wait_until_changed: NO visible change within {timeout_ms} ms. The window may "
+            "already be in the state you expected (a click on an already-active tab changes nothing) "
+            "or the last action had no effect. Do not repeat the same wait: look and check the screenshot."
+        )
