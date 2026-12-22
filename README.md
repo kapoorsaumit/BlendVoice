@@ -422,6 +422,20 @@ python -m blendvoice --text "Build me a small 3D house." --record
 python -m blendvoice --check   # environment diagnostics
 ```
 
+### Prop modeling at White Chapel level
+
+`skills/prop-modeling.md` and `skills/chapel-props.md` teach the agent to build
+**White Chapel–style low-poly props** (real-world metres, 100–3,000 verts,
+2–6 flat materials per prop, separate objects per part). The target sizes, poly
+budgets and part counts were measured read-only from the 75 FBX props in
+`E:\blender\chapel` (lantern 0.19×0.17×0.42, pillar candle 0.07×0.08×0.17,
+bucket 0.32×0.31×0.39, broom 0.34×0.07×1.4, cupboard 1.16×0.6×1.88 in 3 parts,
+chalkboard 0.32×0.23, hymnal 0.16×0.23×0.03, metal box 0.41×0.28×0.25, …).
+Recipes cover lantern, candles, bucket, broom, watering can, cupboard,
+chalkboard, hymnal/book, metal box + hasp, jar, paper notes, pencil, chalk,
+ruler, lollipop and trowel, plus the verified primitive sizes and the
+colour-per-part flow.
+
 ### Web input bar (optional)
 
 `web/` is a small **shadcn-structured** Vite + React + TypeScript + Tailwind v4

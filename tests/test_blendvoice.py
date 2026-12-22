@@ -320,6 +320,21 @@ def test_select_skills_force():
     assert [s.name for s in picked][0] == "materials"
 
 
+def test_prop_skills_loaded_and_selected():
+    skills = SK.load_skills()
+    names = {s.name for s in skills}
+    assert {"prop-modeling", "chapel-props"} <= names
+    picked = [s.name for s in SK.select_skills("make a small gothic lantern prop with candles", skills=skills)]
+    assert "chapel-props" in picked and "prop-modeling" in picked
+    picked2 = [s.name for s in SK.select_skills("model a low poly bucket and broom game asset", skills=skills)]
+    assert "prop-modeling" in picked2
+    # the skill text carries the measured Chapel prop sizes and the verified flow
+    chapel = [s for s in skills if s.name == "chapel-props"][0]
+    assert "0.19" in chapel.body and "162,54" in chapel.body
+    prop = [s for s in skills if s.name == "prop-modeling"][0]
+    assert "Add Cylinder" in prop.body and "2,984" in prop.body
+
+
 def test_index_text():
     out = SK.index_text([SK.Skill("a", "A summary", [], "x"), SK.Skill("b", "B summary", [], "y")])
     assert "a: A summary" in out and "b: B summary" in out
