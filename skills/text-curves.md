@@ -6,16 +6,17 @@ when: text, lettering, words, title, label, font, typeface, curve, bezier, path,
 
 # Text and curves (Blender 2.79)
 
-## 3D Text
-1. Pointer over viewport: `space` → type "Add Text" → `return`. A text object is
-   added in Edit Mode-like text editing state.
-2. Select all: Ctrl+A does not select text in all 2.79 versions; hold Backspace
-   repeatedly, or press `key home` then `hotkey ["shift", "end"]` to select the
-   line, then type the new text. If in doubt: leave text edit with `key tab`,
-   select the text object, and re-enter with `key tab` (in 2.79 this toggles
-   text edit mode).
-3. Rotate upright for a sign: `key r`, `key x`, `9`, `0`, `return`.
-   Scale: `key s`, number, `return`.
+## 3D Text (verified in real Blender 2.79)
+1. Pointer over viewport: `space` → type "Add Text" → `return`. A text object
+   named **Text** (FONT, body "Text") is added in Object Mode, selected.
+2. `key tab` enters text editing (helper mode `EDIT_TEXT`). The cursor sits at
+   the END of the default word, so `type` APPENDS: after typing `café — 日本語 ✓`
+   the helper showed body `Textcafé — 日本語 ✓`. To replace the default word:
+   press `key delete` (Backspace) four times or `key home`, `hotkey ["shift","end"]`,
+   `key delete`, then type. Verified: non-ASCII characters are typed through the
+   clipboard (Ctrl+V) automatically, so accented letters, dashes, CJK and symbols work.
+3. `key tab` leaves text editing (helper mode `OBJECT`). With the text active in
+   Object Mode, rotate upright for a sign: `r x 9 0 return`; scale with `s ...`.
 4. To give text depth: Object Mode → `key space` → "Convert Curve" (search
    "Convert" with the text active and choose Convert to Curve) so the Curve
    geometry settings become available, or simply use the Text tab's Geometry

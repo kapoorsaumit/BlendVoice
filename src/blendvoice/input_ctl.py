@@ -260,16 +260,80 @@ class InputController:
             return None
         return name, bool(shift_state & 1)
 
+    def _clipboard_paste(self, text: str) -> bool:
+        """Paste Unicode text through the clipboard + Ctrl+V. Blender 2.79 ignores
+        Unicode key events, so this is the fallback for characters the keyboard
+        layout cannot produce (accents, symbols, non-Latin scripts). The previous
+        clipboard text is restored half a second later."""
+        if sys.platform != "win32":
+            return False
+        try:
+            import win32clipboard
+            import win32con
+        except Exception:
+            return False
+        prev = None
+        had_prev = False
+        try:
+            win32clipboard.OpenClipboard()
+            try:
+                if win32clipboard.IsClipboardFormatAvailable(win32con.CF_UNICODETEXT):
+                    prev = win32clipboard.GetClipboardData(win32con.CF_UNICODETEXT)
+                    had_prev = True
+            finally:
+                win32clipboard.CloseClipboard()
+        except Exception:
+            pass
+        try:
+            win32clipboard.OpenClipboard()
+            try:
+                win32clipboard.EmptyClipboard()
+                win32clipboard.SetClipboardText(text, win32con.CF_UNICODETEXT)
+            finally:
+                win32clipboard.CloseClipboard()
+        except Exception:
+            try:
+                win32clipboard.CloseClipboard()
+            except Exception:
+                pass
+            return False
+        try:
+            self.hotkey(["control", "v"], hold_ms=45)
+        except Exception:
+            return False
+        self._sleep(0.2)
+
+        def restore() -> None:
+            time.sleep(0.6)
+            try:
+                win32clipboard.OpenClipboard()
+                try:
+                    win32clipboard.EmptyClipboard()
+                    if had_prev and prev is not None:
+                        win32clipboard.SetClipboardText(prev, win32con.CF_UNICODETEXT)
+                finally:
+                    win32clipboard.CloseClipboard()
+            except Exception:
+                pass
+
+        threading.Thread(target=restore, daemon=True, name="blendvoice-clip-clipboard").start()
+        return True
+
     def type_text(self, text: str, max_chars: int = 400) -> None:
         """Type text with real key presses, one character at a time so Stop is
         honoured between characters. Works in Blender 2.79 text fields (its
-        search box, F9 fields, rename, numeric entries)."""
+        search box, F9 fields, rename, numeric entries). Text containing
+        characters the keyboard layout cannot produce is pasted via the clipboard
+        (Ctrl+V) because Blender 2.79 ignores Unicode key events."""
         text = str(text).replace("\r\n", "\n").replace("\r", "\n")
         if len(text) > max_chars:
             raise ValueError(f"text too long ({len(text)} > {max_chars})")
         if "\x00" in text:
             raise ValueError("NUL in text")
         with self._lock:
+            if sys.platform == "win32" and any(self._char_to_key(ch) is None for ch in text):
+                if self._clipboard_paste(text):
+                    return
             shift_held_by_us = False
             try:
                 for ch in text:

@@ -341,9 +341,9 @@ cost $0.00). Voice (mic) end-to-end still pending a microphone test.
 
 - [x] **Base:** fork Freefall (MIT, pinned), audit, open Blender, add a cube, stop mid-action
 - [x] **Control:** shortcuts, typed numbers, operators, materials — star verified in real 2.79
-- [ ] **Voice:** push-to-talk, corrections, pause, takeover *(mic test pending; typed live end-to-end verified via the free Token Harbor tier; Alt+Space PTT inactive-window note: Windows may show its window menu on Alt+Space — set `BLENDVOICE_PTT_KEY=F8` to use F8 instead)*
-- [x] **Range:** house, island map, star/gear recipes with materials
-- [x] **Hardening:** unit tests (47), stop-mid-action gate, recordings, one-command start
+- [ ] **Voice:** push-to-talk, corrections, pause, takeover *(local STT verified with synthesized speech and the Alt+Space guard hook is verified; real-microphone capture and TTS still pending; typed live end-to-end verified via the free Token Harbor tier)*
+- [x] **Range:** house, island map, star/gear recipes with materials + text/Unicode typing
+- [x] **Hardening:** 57 unit tests, stop-mid-action gate, loop/cycle protection, self-repair turns, logs, fallback model, localhost bridge for the web input bar, one-command start
 
 **Not promised:** detailed sculpting, characters and rigging. It will try, and it
 will warn you first.
@@ -430,7 +430,10 @@ word particles, mic button) as BlendVoice's web input bar:
 
 - `web/src/components/ui/glyph-mound-voice-input.tsx` — the component
 - `web/src/components/ui/demo.tsx` — auto-playing demo
-- `web/src/App.tsx` — used as the input bar with `onTranscript` wired
+- `web/src/App.tsx` — used as the input bar; `onTranscript` POSTs the finished
+  sentence to the local agent bridge (`http://127.0.0.1:8765/task`, started by
+  `start.ps1`; disable with `BLENDVOICE_BRIDGE=0`). The component animates a
+  preset `phrase` — real dictation comes from the Tk overlay (hold Alt+Space).
 
 ```bash
 cd web && npm install && npm run dev    # http://localhost:5173

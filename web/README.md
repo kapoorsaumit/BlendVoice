@@ -18,6 +18,21 @@ npm run dev      # http://localhost:5173
 npm run build    # type-check (tsc --noEmit) + production build
 ```
 
+The input bar posts each `onTranscript` result to the local BlendVoice bridge
+that `start.ps1` opens automatically:
+
+```
+GET  http://127.0.0.1:8765/health
+POST http://127.0.0.1:8765/task   {"text": "build me a house"}
+```
+
+Opt out with `BLENDVOICE_BRIDGE=0`, or change the port with
+`BLENDVOICE_BRIDGE_PORT` (update `BRIDGE_URL` in `src/App.tsx` to match).
+
+Note: the component animates the `phrase` prop — it does not capture a real
+microphone. For real dictation, feed text from the local Whisper transcriber
+(Tk overlay, hold Alt+Space) or pass your own STT result to `onTranscript`.
+
 ## Layout (shadcn defaults)
 
 | What | Where |

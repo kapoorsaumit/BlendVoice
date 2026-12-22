@@ -10,6 +10,7 @@ The monitor never blocks or modifies events.
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from typing import Callable
@@ -106,3 +107,117 @@ class InputWatch:
     @property
     def error(self) -> str | None:
         return self.monitor.error
+
+
+class PttGuard:
+    """Low-level keyboard hook that swallows the MAIN key of the push-to-talk
+    combo while its modifiers are held (default Alt+Space), so Windows does not
+    open the focused window's system menu and other apps never see the combo.
+
+    It also tracks the combo state itself (``pressed``), so push-to-talk works
+    even though the key events are swallowed. Every other key passes through
+    untouched, and the hook is removed when the UI closes.
+    """
+
+    _MODS = {0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}  # shift/ctrl/alt (+left/right)
+    _KEYDOWN = {0x100, 0x104}  # WM_KEYDOWN, WM_SYSKEYDOWN
+    _KEYUP = {0x101, 0x105}  # WM_KEYUP, WM_SYSKEYUP
+
+    def __init__(self, combo_vks: list[int]):
+        self.mod_vks = sorted(v for v in combo_vks if v in self._MODS)
+        self.main_vks = {v for v in combo_vks if v not in self._MODS}
+        self.enabled = bool(self.mod_vks and self.main_vks)
+        self.pressed = False
+        self.swallowed = 0
+        self.error: str | None = None
+        self._hook = None
+        self._proc = None
+        self._tid: int | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def active(self) -> bool:
+        return self._hook is not None
+
+    def start(self) -> bool:
+        if not self.enabled or sys.platform != "win32":
+            return False
+        self._thread = threading.Thread(target=self._run, name="blendvoice-ptt-guard", daemon=True)
+        self._thread.start()
+        # give the hook a moment to install before the first PTT press is read
+        for _ in range(20):
+            if self._hook is not None:
+                return True
+            time.sleep(0.01)
+        return False
+
+    def stop(self) -> None:
+        self.pressed = False
+        try:
+            if self._tid:
+                import ctypes
+
+                ctypes.windll.user32.PostThreadMessageW(self._tid, 0x0012, 0, 0)  # WM_QUIT
+        except Exception:
+            pass
+
+    def _run(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+
+        class KBDLLHOOKSTRUCT(ctypes.Structure):
+            _fields_ = [
+                ("vkCode", wintypes.DWORD),
+                ("scanCode", wintypes.DWORD),
+                ("flags", wintypes.DWORD),
+                ("time", wintypes.DWORD),
+                ("dwExtraInfo", ctypes.c_void_p),
+            ]
+
+        HOOKPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
+        user32.SetWindowsHookExW.restype = ctypes.c_void_p
+        user32.SetWindowsHookExW.argtypes = [ctypes.c_int, HOOKPROC, ctypes.c_void_p, wintypes.DWORD]
+        user32.CallNextHookEx.restype = ctypes.c_ssize_t
+        user32.CallNextHookEx.argtypes = [ctypes.c_void_p, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM]
+        user32.UnhookWindowsHookEx.argtypes = [ctypes.c_void_p]
+        guard = self
+
+        def proc(nCode, wParam, lParam):
+            if nCode == 0:
+                try:
+                    kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
+                    if kb.vkCode in guard.main_vks:
+                        if wParam in guard._KEYDOWN:
+                            mods_down = all(bool(user32.GetAsyncKeyState(m) & 0x8000) for m in guard.mod_vks)
+                            if mods_down or guard.pressed:
+                                guard.pressed = True
+                                guard.swallowed += 1
+                                return 1
+                        elif wParam in guard._KEYUP:
+                            if guard.pressed:
+                                guard.pressed = False
+                                guard.swallowed += 1
+                                return 1
+                except Exception:
+                    pass
+            return user32.CallNextHookEx(None, nCode, wParam, lParam)
+
+        self._proc = HOOKPROC(proc)  # keep a reference so ctypes does not GC it
+        self._tid = int(kernel32.GetCurrentThreadId())
+        h = user32.SetWindowsHookExW(13, self._proc, None, 0)  # WH_KEYBOARD_LL
+        if not h:
+            self.error = f"SetWindowsHookEx failed ({ctypes.GetLastError()})"
+            return
+        self._hook = h
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+        try:
+            user32.UnhookWindowsHookEx(h)
+        except Exception:
+            pass
+        self._hook = None

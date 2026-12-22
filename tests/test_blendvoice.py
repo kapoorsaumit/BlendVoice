@@ -582,6 +582,48 @@ def test_config_fallback_model_env(monkeypatch):
     assert Config().fallback_model == ""
 
 
+def test_http_bridge_dispatches_text(monkeypatch):
+    from blendvoice.bridge import Bridge
+
+    monkeypatch.delenv("BLENDVOICE_BRIDGE", raising=False)
+
+    class Stub:
+        state = "idle"
+
+        def __init__(self):
+            self.texts: list[str] = []
+
+        def submit_text(self, text: str) -> None:
+            self.texts.append(text)
+            self.state = "running"
+
+    stub = Stub()
+    br = Bridge(stub, port=0)
+    assert br.start()
+    try:
+        import httpx
+
+        base = f"http://127.0.0.1:{br.port}"
+        assert httpx.get(base + "/health", timeout=5).json()["ok"] is True
+        r = httpx.post(base + "/task", json={"text": "  build   me a house "}, timeout=5)
+        assert r.status_code == 200
+        assert stub.texts == ["build me a house"]
+        assert httpx.post(base + "/task", json={"text": ""}, timeout=5).status_code == 400
+        assert httpx.get(base + "/nope", timeout=5).status_code == 404
+    finally:
+        br.stop()
+
+
+def test_ptt_guard_combo_split():
+    from blendvoice.monitor import PttGuard
+
+    g = PttGuard([0x12, 0x20])
+    assert g.enabled is True
+    assert g.mod_vks == [0x12] and g.main_vks == {0x20}
+    g2 = PttGuard([0x77])  # a single key: nothing to guard
+    assert g2.enabled is False
+
+
 def test_stream_requires_key():
     ad = MA.VisionAdapter("m", None, "https://host")
     import asyncio

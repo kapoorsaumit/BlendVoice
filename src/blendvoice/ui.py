@@ -29,7 +29,8 @@ from tkinter import messagebox
 from .agent import TERMINAL, Agent, Callbacks
 from .config import Config
 from .logs import get_logger, setup_logging
-from .monitor import InputWatch
+from .monitor import InputWatch, PttGuard
+from .bridge import Bridge
 from .voice import LocalWhisper, Recorder, Speaker, audio_is_silent, zero_audio
 
 BG = "#12141a"
@@ -135,6 +136,8 @@ class BlendVoiceUI:
             ptt_vks=self._ptt_vks,
         )
         self.agent.set_watch(self.watch)
+        self._ptt_guard = PttGuard(self._ptt_vks)
+        self._bridge: Bridge | None = None
         self.listen_owner: str | None = None  # "ptt" | "button"
         self._ptt_was_down = False
         self._last_esc = 0.0
@@ -157,6 +160,15 @@ class BlendVoiceUI:
         self._typing_queue: list[tuple[str, str, str]] = []
         self._build()
         self.watch.start()
+        if self._ptt_guard.start():
+            get_logger().info("ptt guard active for %s (combo swallowed so Windows does not open its menu)", config.ptt_key)
+        # localhost bridge for the web input bar (web/) — opt out with BLENDVOICE_BRIDGE=0
+        try:
+            self._bridge = Bridge(self.agent)
+            if self._bridge.start():
+                get_logger().info("web bridge listening on http://%s:%s", self._bridge.host, self._bridge.port)
+        except Exception as exc:
+            get_logger().warning("web bridge not started: %s", exc)
         self._update_voice_label()
         self._set_state_view("idle", "")
         if not config.api_key():
@@ -570,7 +582,10 @@ class BlendVoiceUI:
         if self._closing:
             return
         try:
-            down = all(bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000) for vk in self._ptt_vks)
+            if self._ptt_guard is not None and self._ptt_guard.active:
+                down = bool(self._ptt_guard.pressed)
+            else:
+                down = all(bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000) for vk in self._ptt_vks)
         except Exception:
             down = False
         if down and not self._ptt_was_down:
@@ -698,6 +713,10 @@ class BlendVoiceUI:
     def _on_close(self) -> None:
         self._closing = True
         try:
+            if self._ptt_guard is not None:
+                self._ptt_guard.stop()
+            if self._bridge is not None:
+                self._bridge.stop()
             if not self.agent.busy:
                 self.watch.stop()
             self.agent.stop("BlendVoice window closed")
