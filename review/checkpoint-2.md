@@ -93,9 +93,23 @@ _Labels: **real Blender** = real input into Blender 2.79 + helper facts;
    expected there) → verification turns are exempt.
 6. **Skill selection dropped `stars-gears`** after `materials.md` grew: always
    keep the two best skills; ties prefer the skill whose name matches the task.
-7. **Foreground lock test**: when `ultraviewer_desktop.exe` held the
+7. **Focus lock test**: when `ultraviewer_desktop.exe` held the
    foreground, the scripted run stopped after 3 refusals with nothing sent —
    correct safety behaviour; `focus` restored Blender and the retry passed.
+8. **Own overlay stole focus → "NOT SENT: Blender is not the foreground window
+   (foreground: python.exe)" ×3 → stopped** (seen live when clicking/typing in
+   the Tk overlay). Fixed: `_refocus_if_own_overlay()` — when the foreground
+   window belongs to BlendVoice's own process (same pid), Blender is brought
+   back silently and the batch continues; only other apps cause `FocusLost`.
+   Verified on the real desktop: a Tk window of the agent's process stole focus
+   mid-run → 1 `refocus` event, 0 focus failures, `Cube.001` added, run done.
+9. **Alt+Space paused the agent ("Paused: you used the mouse/keyboard in
+   Blender (key_down)")**: low-level hooks report left Alt as `VK_LMENU (0xA4)`
+   while the PTT set only held generic `VK_MENU (0x12)`. Fixed with key-family
+   matching; plus single `mouse_move` jitter events no longer pause (3+ moves
+   within 0.3 s are required). Verified with the real hooks: physical
+   Alt+Space → 0 takeovers, tiny move ignored, real movement → takeover.
+   Voice lines no longer appear twice ("You (voice): …" + "You: …").
 
 ## 4. Safety, privacy, spending
 

@@ -48,9 +48,26 @@ class InputWatch:
         self.monitor = UserInputMonitor(self.killswitch, on_user_input=self._on_input, on_kill=self._on_kill)
         self._suppress_until = 0.0
         self._ptt_until = 0.0
+        self._move_streak = 0
+        self._last_move_at = 0.0
         self._lock = threading.Lock()
         self.started = False
         self.takeovers = 0
+
+    _MOD_FAMILY = {0xA0: 0x10, 0xA1: 0x10, 0xA2: 0x11, 0xA3: 0x11, 0xA4: 0x12, 0xA5: 0x12}
+
+    def _is_ptt_key(self, keycode: int | None) -> bool:
+        """True for the PTT key or its left/right-specific variant.
+
+        Low-level hooks report VK_LMENU (0xA4) for the Alt key while the config
+        says 'Alt' -> VK_MENU (0x12); without this mapping Alt+Space looked like
+        a user key press and paused the agent."""
+        if keycode is None:
+            return False
+        if keycode in self.ptt_vks:
+            return True
+        generic = self._MOD_FAMILY.get(keycode)
+        return generic is not None and generic in self.ptt_vks
 
     # Called by the agent around its own focus_window calls (the Alt-tap used
     # to raise Blender is injected without our tag and must not count).
@@ -73,18 +90,34 @@ class InputWatch:
         with self._lock:
             if now < self._suppress_until:
                 return
-            if kind == "key_down" and keycode in self.ptt_vks:
-                # The push-to-talk key/combo itself is BlendVoice's, not a takeover.
+            if kind == "key_down" and self._is_ptt_key(keycode):
+                # The push-to-talk key/combo itself (Alt left/right, Space, ...) is
+                # BlendVoice's, not a takeover.
                 self._ptt_until = max(self._ptt_until, now + 0.8)
                 return
             if now < self._ptt_until:
                 return
+            if kind == "mouse_move":
+                # Ignore tiny nudges/jitter: only 3+ move events in quick succession
+                # count as the user really moving the mouse in Blender.
+                if now - self._last_move_at > 0.3:
+                    self._move_streak = 0
+                self._last_move_at = now
+                self._move_streak += 1
+                if self._move_streak < 3:
+                    return
+            else:
+                self._move_streak = 0
         if not self.is_active():
+            with self._lock:
+                self._move_streak = 0
             return
         _h, _p, name, _c = foreground_info()
         if "blender" not in (name or ""):
             # Typing in BlendVoice's own bar or another app is not a takeover of Blender.
             return
+        with self._lock:
+            self._move_streak = 0
         self.takeovers += 1
         try:
             self.on_takeover(kind)

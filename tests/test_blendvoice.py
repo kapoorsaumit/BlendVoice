@@ -639,6 +639,50 @@ def test_ptt_guard_combo_split():
     assert g2.enabled is False
 
 
+def test_watch_ptt_left_right_alt_and_mouse_jitter(monkeypatch):
+    import time
+    from blendvoice import monitor as M
+
+    taken = []
+    w = M.InputWatch(on_takeover=lambda kind: taken.append(kind), on_kill=lambda: None, is_active=lambda: True, ptt_vks=[0x12, 0x20])
+    # left/right specific Alt (0xA4/0xA5) must count as the PTT modifier, not a takeover
+    assert w._is_ptt_key(0xA4) and w._is_ptt_key(0xA5) and w._is_ptt_key(0x20)
+    assert not w._is_ptt_key(0x41)
+    w._on_input("key_down", 0xA4, time.monotonic())
+    w._on_input("key_down", 0x20, time.monotonic())
+    assert taken == []
+    assert w._ptt_until > 0
+    # after the grace window, one or two mouse_move jitters are ignored; 3+ count
+    w._ptt_until = 0.0
+    monkeypatch.setattr(M, "foreground_info", lambda: (1, 2, "blender.exe", "Blender"))
+    w._on_input("mouse_move", None, time.monotonic())
+    w._on_input("mouse_move", None, time.monotonic())
+    assert taken == []
+    w._on_input("mouse_move", None, time.monotonic())
+    assert taken == ["mouse_move"]
+
+
+def test_refocus_only_when_own_overlay_has_foreground(monkeypatch):
+    import os
+    from blendvoice import agent as AM
+    from blendvoice.config import Config
+
+    ag = AM.Agent(Config(), adapter=AM.create_adapter(Config()))
+    ag.hwnd = 4242
+    calls = []
+    monkeypatch.setattr(AM, "is_blender_foreground", lambda hwnd: False)
+    monkeypatch.setattr(AM, "focus_window", lambda hwnd: (calls.append(hwnd), True)[1])
+    # our own process (the Tk overlay) holds the foreground -> refocus Blender
+    monkeypatch.setattr(AM, "foreground_info", lambda: (11, os.getpid(), "python.exe", "BlendVoice"))
+    assert ag._refocus_if_own_overlay() is True
+    assert calls == [4242]
+    # some other app holds the foreground -> refuse (leave FocusLost to report it)
+    monkeypatch.setattr(AM, "focus_window", lambda hwnd: (calls.append(("other", hwnd)), True)[1])
+    monkeypatch.setattr(AM, "foreground_info", lambda: (12, os.getpid() + 1, "notepad.exe", "x"))
+    assert ag._refocus_if_own_overlay() is False
+    assert calls == [4242]
+
+
 def test_stream_requires_key():
     ad = MA.VisionAdapter("m", None, "https://host")
     import asyncio

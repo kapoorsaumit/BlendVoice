@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 import time
 from collections import deque
@@ -42,6 +43,7 @@ from .windows import (
     discover_blender,
     find_blender_window,
     focus_window,
+    foreground_info,
     image_to_jpeg,
     is_blender_foreground,
     launch_blender,
@@ -1120,6 +1122,25 @@ class Agent:
             return lines
 
     # ------------------------------------------------------------------ batch execution
+    def _refocus_if_own_overlay(self) -> bool:
+        """BlendVoice's Tk overlay runs in this same Python process. If the user
+        clicked/typed in the overlay and it still holds the foreground, bring
+        Blender back silently and continue; only refuse (FocusLost) when some
+        OTHER app or the user has the foreground."""
+        try:
+            if self.hwnd and is_blender_foreground(self.hwnd):
+                return False
+            info = foreground_info()
+            if info and int(info[1] or 0) == os.getpid():
+                self._suppress_takeover(0.8)
+                if focus_window(self.hwnd):
+                    self._event("refocus", reason="own overlay had foreground")
+                    time.sleep(0.1)
+                    return True
+        except Exception:
+            pass
+        return False
+
     def _execute_batch(self, actions: list[Action], frame: Frame, verifying: bool = False) -> Action | None:
         self._batch_feedback = []
         self._batch_had_change = False
@@ -1260,6 +1281,9 @@ class Agent:
                 self._batch_feedback.append(f"Action {name} is not executable.")
                 break
 
+            # Clicking/typing in our own overlay leaves python.exe in front: that
+            # is BlendVoice itself, not another app, so take Blender back silently.
+            self._refocus_if_own_overlay()
             self._note_change_candidate(action)
             try:
                 msg = self._run_input(action, frame)
