@@ -1,13 +1,21 @@
 # BlendVoice web input bar
 
 A minimal **shadcn-structured** Vite + React + TypeScript + Tailwind CSS v4 app
-that hosts the voice input bar component:
+that hosts the voice input bar.
 
-- `src/components/ui/glyph-mound-voice-input.tsx` — the input bar (canvas glyph
-  mound + word particles + mic button).
-- `src/components/ui/demo.tsx` — the auto-playing demo wrapper.
-- `src/App.tsx` — uses the component as the BlendVoice input bar and wires
-  `onTranscript`.
+- `src/components/ui/dictation-dune.tsx` — **Dictation Dune** (Louis Studios):
+  the BlendVoice input bar. A grain mound rises with the voice level at the
+  bottom edge; every recognised word is carried out of the mound by a stream of
+  grains and sharpens from blur into text. React only, canvas-drawn, no extra
+  dependencies (inline SVG mic icon).
+- `src/components/ui/dictation-dune-demo.tsx` — the demo page component
+  (`demo` look="glyphs").
+- `src/components/ui/glyph-mound-voice-input.tsx` + `demo.tsx` — the previous
+  Glyph Mound input bar, kept for reference.
+- `src/App.tsx` — uses Dictation Dune as the BlendVoice input bar:
+  **Microphone** mode (Web Speech API + getUserMedia level; stopping sends the
+  transcript to the local bridge) and **Demo (auto-play)** mode (built-in
+  sentence, nothing is sent).
 
 ## Run it
 
@@ -29,9 +37,29 @@ POST http://127.0.0.1:8765/task   {"text": "build me a house"}
 Opt out with `BLENDVOICE_BRIDGE=0`, or change the port with
 `BLENDVOICE_BRIDGE_PORT` (update `BRIDGE_URL` in `src/App.tsx` to match).
 
-Note: the component animates the `phrase` prop — it does not capture a real
-microphone. For real dictation, feed text from the local Whisper transcriber
-(Tk overlay, hold Alt+Space) or pass your own STT result to `onTranscript`.
+Note: in Microphone mode the level comes from `getUserMedia` and the transcript
+from the browser's Web Speech API (Chrome/Edge — the browser vendor may process
+that audio in the cloud). For fully local speech-to-text use the desktop
+overlay (hold Alt+Space, local faster-whisper). Demo mode is purely visual.
+
+## Dictation Dune props (most useful)
+
+| Prop | Type | Default | Notes |
+|:--|:--|:--|:--|
+| `look` | `"glyphs" \| "dots"` | `"glyphs"` | Grain character of the mound |
+| `value` / `defaultValue` / `words` | `string` / `string` / `string[]` | — | Controlled or uncontrolled transcript |
+| `listening` / `defaultListening` / `processing` | `boolean` | `false` | Controlled or self-toggled states |
+| `level` | `number` (0–1) | — | External voice level (e.g. AnalyserNode) |
+| `microphone` | `boolean` | `false` | Built-in mic + Web Speech API |
+| `demo` / `demoText` | `boolean` / `string` | `false` | Auto-play a simulated dictation |
+| `clearOnStart` | `boolean` | `false` | Empty the transcript on each start |
+| `onStart` / `onStop(text)` / `onTranscript(text)` / `onError(err)` | callbacks | — | `onStop` gets the final transcript |
+| `placeholder` / `listeningLabel` / `processingLabel` | `string` | — | Copy shown in the pill |
+| `color`, `muted`, `surface`, `border`, `buttonColor`, `background`, `font` | `string` | dark theme | Colours |
+| `size` | `number` | auto-fit | Fixed scale (1 = 16 px type) |
+| `onTranscript` | — | — | See above |
+| `className` / `style` | | | Root element |
+| `ref` → `DictationDuneHandle` | `{ start, stop, pushWord, clear }` | — | Imperative control |
 
 ## Layout (shadcn defaults)
 

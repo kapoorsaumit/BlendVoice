@@ -439,15 +439,23 @@ colour-per-part flow.
 ### Web input bar (optional)
 
 `web/` is a small **shadcn-structured** Vite + React + TypeScript + Tailwind v4
-app that hosts the `GlyphMoundVoiceInput` voice input bar (canvas glyph mound,
-word particles, mic button) as BlendVoice's web input bar:
+app that hosts the **Dictation Dune** voice input bar (Louis Studios): a grain
+mound that rises with the voice level, with every recognised word carried out
+of the mound by a stream of grains that sharpens into text. `App.tsx` uses it
+as BlendVoice's web input bar:
 
-- `web/src/components/ui/glyph-mound-voice-input.tsx` — the component
-- `web/src/components/ui/demo.tsx` — auto-playing demo
-- `web/src/App.tsx` — used as the input bar; `onTranscript` POSTs the finished
-  sentence to the local agent bridge (`http://127.0.0.1:8765/task`, started by
-  `start.ps1`; disable with `BLENDVOICE_BRIDGE=0`). The component animates a
-  preset `phrase` — real dictation comes from the Tk overlay (hold Alt+Space).
+- `web/src/components/ui/dictation-dune.tsx` — the input bar component
+- `web/src/components/ui/dictation-dune-demo.tsx` — its auto-playing demo
+- `web/src/components/ui/glyph-mound-voice-input.tsx` + `demo.tsx` — previous
+  Glyph Mound input bar, kept for reference
+- `web/src/App.tsx` — **Microphone** mode (Web Speech API + getUserMedia level;
+  stopping POSTs the transcript to the local agent bridge at
+  `http://127.0.0.1:8765/task`, started by `start.ps1`; `BLENDVOICE_BRIDGE=0`
+  disables it) and **Demo (auto-play)** mode (built-in sentence, nothing sent).
+
+Note: Microphone mode uses the browser's Web Speech API (Chrome/Edge — the
+vendor may process audio remotely); the Tk overlay (hold Alt+Space) keeps
+speech-to-text fully local.
 
 ```bash
 cd web && npm install && npm run dev    # http://localhost:5173
