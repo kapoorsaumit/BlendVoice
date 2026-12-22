@@ -157,7 +157,7 @@ def run_check(config: Config) -> int:
     key = config.api_key()
     print(f"DEEPSEEK_API_KEY present: {bool(os.environ.get('DEEPSEEK_API_KEY'))}; key source: {config.key_source() or 'none'}")
     if not key:
-        print("  -> no key: set DEEPSEEK_API_KEY in the environment before starting a task.")
+        print("  -> no key: set DEEPSEEK_API_KEY (official DeepSeek) or BLENDVOICE_API_KEY (Token Harbor / custom base URL) before starting a task.")
     exe = discover_blender()
     print(f"blender: {exe or 'NOT FOUND (set BLENDVOICE_BLENDER_EXE)'}")
     try:

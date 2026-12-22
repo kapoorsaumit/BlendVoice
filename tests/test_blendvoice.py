@@ -454,6 +454,40 @@ def test_create_adapter_key_routing(monkeypatch):
     assert ad3.model == "gpt-x"
 
 
+def test_create_adapter_tokenharbor(monkeypatch):
+    from blendvoice.config import Config
+    from blendvoice.pricing import TOKENHARBOR_FLASH
+
+    monkeypatch.setenv("BLENDVOICE_API_KEY", "thk_xxx")
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    cfg = Config(base_url="https://tokenharbor.ai", model="deepseek-flash", adapter="generic")
+    ad = MA.create_adapter(cfg)
+    assert isinstance(ad, MA.GenericVisionAdapter)
+    assert ad._key == "thk_xxx"
+    assert ad.model == "deepseek-v4.1-flash-1214"  # gateway model id
+    assert ad.price == TOKENHARBOR_FLASH
+    assert ad.endpoint().endswith("/v1/chat/completions")
+    # an explicit model id is kept
+    cfg2 = Config(base_url="https://tokenharbor.ai", model="qwen3.7-max", adapter="generic")
+    ad2 = MA.create_adapter(cfg2)
+    assert ad2.model == "qwen3.7-max"
+    assert ad2.price == TOKENHARBOR_FLASH
+
+
+def test_tokenharbor_pricing_math():
+    from blendvoice.pricing import TOKENHARBOR_FLASH, cost_from_usage
+    import datetime as _dt
+
+    off = _dt.datetime(2026, 12, 22, 12, 0, tzinfo=_dt.timezone.utc)
+    u = {"prompt_tokens": 1000, "prompt_cache_miss_tokens": 1000, "completion_tokens": 500, "total_tokens": 1500}
+    c = cost_from_usage(u, price=TOKENHARBOR_FLASH, when=off)
+    assert c.usd == (1000 * 0.075 + 500 * 0.30) / 1_000_000.0
+    peak = _dt.datetime(2026, 12, 22, 7, 0, tzinfo=_dt.timezone.utc)
+    c2 = cost_from_usage(u, price=TOKENHARBOR_FLASH, when=peak)
+    assert c2.usd == (1000 * 0.15 + 500 * 0.60) / 1_000_000.0
+    assert c2.peak is True
+
+
 def test_cost_estimated_when_no_usage():
     ad = MA.VisionAdapter("m", "k", "https://host")
     c = ad.cost(usage=None, estimated_input_chars=4000, estimated_output_chars=700)

@@ -56,6 +56,20 @@ class PriceModel:
 
 DEEPSEEK_FLASH = PriceModel()
 
+# DeepSeek V4.1 Flash served through Token Harbor (openai-compatible gateway).
+# Rates from the Token Harbor model page (2026-12): off-peak $0.075 in /
+# $0.30 out, peak $0.15 in / $0.60 out, cache hit $0.0015 both windows.
+TOKENHARBOR_FLASH = PriceModel(
+    name="deepseek-v4.1-flash-1214",
+    served_version="DeepSeek-V4.1-Flash-1214",
+    cache_hit_offpeak=0.0015,
+    cache_hit_peak=0.0015,
+    cache_miss_offpeak=0.075,
+    cache_miss_peak=0.15,
+    output_offpeak=0.30,
+    output_peak=0.60,
+)
+
 
 @dataclass
 class Cost:

@@ -1,16 +1,16 @@
-"""Small always-on-top Tkinter bar for BlendVoice.
+"""Always-on-top chat overlay for BlendVoice.
 
-Rows: state + cost, detail, current action, hold-to-talk + typed input,
-Pause/Stop + Speak toggle. The bar never appears in screenshots (PrintWindow
-captures only the Blender window). All agent callbacks arrive through a queue
-polled on the Tk thread.
+A compact overlay panel in the top-right of the screen that shows the live
+conversation (you on the left, BlendVoice typed out on the right with a
+typewriter effect), the current action and cost, push-to-talk, typed input and
+Stop. It never appears in screenshots: PrintWindow captures only the Blender
+window. All agent callbacks arrive through a queue polled on the Tk thread.
 """
 
 from __future__ import annotations
 
 import ctypes
 import queue
-import sys
 import threading
 import time
 import tkinter as tk
@@ -30,6 +30,7 @@ RED = "#ff6b6b"
 GREEN = "#57d68d"
 AMBER = "#f3b44e"
 FONT = "Segoe UI"
+TYPE_MS = 12  # typewriter speed per character
 
 
 def ptt_vk(name: str) -> int:
@@ -87,14 +88,62 @@ class BlendVoiceUI:
         self._closing = False
         self._placeholder = ""
         self._placeholder_on = False
+        # typewriter state
+        self._typing_running = False
+        self._typing_after: str | None = None
+        self._typing_text = ""
+        self._typing_i = 0
+        self._typing_queue: list[tuple[str, str, str]] = []  # (prefix, text, tag)
         self._build()
         self.watch.start()
         self._update_voice_label()
         self._set_state_view("idle", "")
         if not config.api_key():
-            self.detail_var.set("No API key found in the environment. Set DEEPSEEK_API_KEY, then restart BlendVoice.")
+            self.detail_var.set("No API key found in the environment. Set DEEPSEEK_API_KEY or BLENDVOICE_API_KEY, then restart BlendVoice.")
         self.root.after(40, self._poll_queue)
         self.root.after(40, self._poll_ptt)
+
+    # ------------------------------------------------------------------ chat feed
+    def _chat_insert(self, prefix: str, text: str, tag: str) -> None:
+        self.chat.configure(state="normal")
+        self.chat.insert("end", f"{prefix}: ", (tag, "speaker"))
+        self.chat.insert("end", " ".join(str(text).split()) + "\n", (tag,))
+        self.chat.see("end")
+        self.chat.configure(state="disabled")
+
+    def _chat_animate(self, prefix: str, text: str, tag: str) -> None:
+        if self._typing_running:
+            self._typing_queue.append((prefix, text, tag))
+            return
+        self._typing_running = True
+        self.chat.configure(state="normal")
+        self.chat.insert("end", f"{prefix}: ", ("assistant", "speaker"))
+        self._typing_text = " ".join(str(text).split())
+        self._typing_i = 0
+        self.chat.configure(state="disabled")
+        self._tick_typing()
+
+    def _tick_typing(self) -> None:
+        if self._closing:
+            return
+        n = max(1, min(4, TYPE_MS))  # 1..4 chars per tick keeps the effect visible
+        chunk = self._typing_text[self._typing_i : self._typing_i + n]
+        if chunk:
+            self.chat.configure(state="normal")
+            self.chat.insert("end", chunk, ("assistant",))
+            self.chat.see("end")
+            self.chat.configure(state="disabled")
+            self._typing_i += n
+            self._typing_after = self.root.after(TYPE_MS, self._tick_typing)
+            return
+        self.chat.configure(state="normal")
+        self.chat.insert("end", "\n", ("assistant",))
+        self.chat.see("end")
+        self.chat.configure(state="disabled")
+        self._typing_running = False
+        if self._typing_queue:
+            pfx, txt, tag = self._typing_queue.pop(0)
+            self._chat_animate(pfx, txt, tag)
 
     # ------------------------------------------------------------------ widgets
     def _build(self) -> None:
@@ -103,7 +152,7 @@ class BlendVoiceUI:
         self.root.title("BlendVoice — Blender voice agent")
         self.root.configure(bg=BG)
         self.root.attributes("-topmost", True)
-        w, h = 486, 196
+        w, h = 560, 430
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         x = max(0, sw - w - 8)
         y = max(0, sh - h - 70)
@@ -120,18 +169,32 @@ class BlendVoiceUI:
         self.cost_lbl = tk.Label(top, textvariable=self.cost_var, bg=BG, fg=GREY, font=(FONT, 8))
         self.cost_lbl.pack(side="right")
 
-        self.detail_var = tk.StringVar(value="")
-        self.detail_lbl = tk.Label(
-            self.root, textvariable=self.detail_var, bg=BG, fg=GREY, font=(FONT, 8),
-            justify="left", anchor="w", wraplength=462,
+        # conversation feed (the overlay's main area)
+        feed = tk.Frame(self.root, bg=BG, padx=10)
+        feed.pack(fill="both", expand=True)
+        self.chat = tk.Text(
+            feed, bg=PANEL, fg=FG, wrap="word", relief="flat", state="disabled",
+            font=(FONT, 10), padx=10, pady=8, height=13, spacing1=1, spacing3=2,
+            highlightthickness=1, highlightbackground="#2b3242", highlightcolor="#2b3242",
         )
-        self.detail_lbl.pack(fill="x", padx=10)
+        self.chat.tag_configure("user", foreground=BLUE)
+        self.chat.tag_configure("assistant", foreground=GREEN)
+        self.chat.tag_configure("system", foreground=GREY)
+        self.chat.tag_configure("speaker", font=(FONT, 10, "bold"))
+        self.chat.pack(fill="both", expand=True)
+
         self.action_var = tk.StringVar(value="")
         self.action_lbl = tk.Label(
             self.root, textvariable=self.action_var, bg=BG, fg=BLUE, font=(FONT, 8),
-            anchor="w", justify="left",
+            anchor="w", justify="left", wraplength=536,
         )
-        self.action_lbl.pack(fill="x", padx=10, pady=(2, 2))
+        self.action_lbl.pack(fill="x", padx=10)
+        self.detail_var = tk.StringVar(value="")
+        self.detail_lbl = tk.Label(
+            self.root, textvariable=self.detail_var, bg=BG, fg=GREY, font=(FONT, 8),
+            justify="left", anchor="w", wraplength=536,
+        )
+        self.detail_lbl.pack(fill="x", padx=10, pady=(0, 2))
 
         row = tk.Frame(self.root, bg=BG, padx=10, pady=2)
         row.pack(fill="x")
@@ -175,11 +238,6 @@ class BlendVoiceUI:
         self.voice_var = tk.StringVar(value="")
         tk.Label(row2, textvariable=self.voice_var, bg=BG, fg=GREY, font=(FONT, 8)).pack(side="right")
 
-        self.last_var = tk.StringVar(value="")
-        tk.Label(
-            self.root, textvariable=self.last_var, bg=BG, fg=FG, font=(FONT, 8), anchor="w",
-            justify="left", wraplength=462,
-        ).pack(fill="x", padx=10, pady=(1, 2))
         self.root.bind("<Control-Return>", lambda e: self._on_entry_return(e))
 
     # ------------------------------------------------------------------ entry
@@ -220,7 +278,7 @@ class BlendVoiceUI:
         if not text:
             return
         if not self.config.api_key() and self.agent.state in TERMINAL:
-            self.detail_var.set("No API key found. Set DEEPSEEK_API_KEY in the environment and restart BlendVoice.")
+            self.detail_var.set("No API key found. Set DEEPSEEK_API_KEY or BLENDVOICE_API_KEY in the environment and restart BlendVoice.")
             return
         self.agent.submit_text(text)
 
@@ -346,11 +404,15 @@ class BlendVoiceUI:
                     self._set_state_view(state, detail)
                 elif kind == "transcript":
                     _, role, text = item
-                    prefix = {"user": "You", "assistant": "BlendVoice", "system": "•"}.get(role, role)
-                    self.last_var.set(f"{prefix}: " + " ".join(str(text).split())[:220])
-                    if role == "user" and self._placeholder_on:
-                        self.entry.delete(0, "end")
-                        self.entry.insert(0, self._placeholder)
+                    text = " ".join(str(text).split())
+                    if not text:
+                        continue
+                    if role == "user":
+                        self._chat_insert("You", text, "user")
+                    elif role == "assistant":
+                        self._chat_animate("BlendVoice", text, "assistant")
+                    else:
+                        self._chat_insert("•", text, "system")
                 elif kind == "action":
                     self.action_var.set("▶ " + str(item[1]))
                 elif kind == "cost":
@@ -368,9 +430,9 @@ class BlendVoiceUI:
                 elif kind == "voice_text":
                     text = str(item[1] or "").strip()
                     if text:
-                        self.last_var.set("You (voice): " + text[:220])
+                        self._chat_insert("You (voice)", text, "user")
                         if not self.config.api_key() and self.agent.state in TERMINAL:
-                            self.detail_var.set("No API key found. Set DEEPSEEK_API_KEY in the environment and restart BlendVoice.")
+                            self.detail_var.set("No API key found. Set DEEPSEEK_API_KEY or BLENDVOICE_API_KEY in the environment and restart BlendVoice.")
                         else:
                             self.agent.submit_text(text)
                     else:

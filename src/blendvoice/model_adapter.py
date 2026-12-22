@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import Config
-from .pricing import cost_from_usage, PriceModel, DEEPSEEK_FLASH, Cost
+from .pricing import cost_from_usage, PriceModel, DEEPSEEK_FLASH, TOKENHARBOR_FLASH, Cost
 
 
 class ModelError(RuntimeError):
@@ -97,7 +97,7 @@ class VisionAdapter:
 
     async def stream(self, messages: list[dict], max_tokens: int = 700, cancel_event: asyncio.Event | None = None) -> AsyncIterator[str]:
         if not self._key:
-            raise ModelError("No API key. Set DEEPSEEK_API_KEY in the environment (never in the repo).")
+            raise ModelError("No API key. Set DEEPSEEK_API_KEY or BLENDVOICE_API_KEY in the environment (never in the repo).")
         self.last_usage = {}
         stats = self.last_stats = RequestStats()
         payload = self.payload(messages, max_tokens)
@@ -218,20 +218,32 @@ class GenericVisionAdapter(VisionAdapter):
 
 
 def create_adapter(config: Config) -> VisionAdapter:
-    """Build the adapter. The DeepSeek key is sent ONLY to api.deepseek.com,
-    and a custom base URL needs its own BLENDVOICE_API_KEY so the DeepSeek key
-    can never leak to another host."""
+    """Build the adapter.
+
+    DeepSeek host: the DeepSeek key is sent ONLY to api.deepseek.com. Token
+    Harbor (openai-compatible router) uses BLENDVOICE_API_KEY and its own
+    price model; the default model name deepseek-flash maps to the gateway id
+    deepseek-v4.1-flash-1214 there.
+    """
     import os
 
     adapter = (config.adapter or "deepseek").lower()
     base = config.base_url
     host = (urlsplit(base).hostname or "").lower()
+    is_tokenharbor = host == "tokenharbor.ai" or host.endswith(".tokenharbor.ai")
+    if is_tokenharbor and not base.rstrip("/").endswith("/v1"):
+        base = base.rstrip("/") + "/v1"
     if adapter in ("generic", "openai-compatible"):
         key = os.environ.get("OPENAI_COMPATIBLE_API_KEY") or os.environ.get("BLENDVOICE_API_KEY") or ""
-        return GenericVisionAdapter(config.model, key or None, base)
-    key = None
-    if host == "api.deepseek.com":
+        result: VisionAdapter = GenericVisionAdapter(config.model, key or None, base)
+    elif host == "api.deepseek.com":
         key = os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("BLENDVOICE_API_KEY")
+        result = DeepSeekAdapter(config.model, key, base)
     else:
         key = os.environ.get("BLENDVOICE_API_KEY")
-    return DeepSeekAdapter(config.model, key, base)
+        result = DeepSeekAdapter(config.model, key, base)
+    if is_tokenharbor:
+        result.price = TOKENHARBOR_FLASH
+        if config.model in ("deepseek-flash", "deepseek-v4.1-flash-1214", ""):
+            result.model = "deepseek-v4.1-flash-1214"
+    return result

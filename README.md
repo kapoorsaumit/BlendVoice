@@ -357,10 +357,25 @@ python -m pip install -r requirements.txt
 Set your key (your machine, your key):
 
 ```powershell
-# PowerShell
+# PowerShell — official DeepSeek
 $env:DEEPSEEK_API_KEY = "sk-..."
 ```
 
+**Or use the Token Harbor gateway** (OpenAI-compatible, same app, its own
+prices and balance):
+
+```powershell
+$env:BLENDVOICE_ADAPTER   = "generic"
+$env:BLENDVOICE_BASE_URL  = "https://tokenharbor.ai"
+$env:BLENDVOICE_MODEL     = "deepseek-flash"      # auto-mapped to deepseek-v4.1-flash-1214 on this host
+$env:BLENDVOICE_API_KEY   = "thk_live_..."
+```
+
+The key is used only for the configured host, is never stored in the repo, and
+is redacted from error messages. (Official DeepSeek pricing and Token Harbor
+pricing are priced and capped separately — the app uses the matching rate card
+per host. Tip from the live test: when the gateway says `HTTP 402`, the Token
+Harbor account needs a top-up or an active plan; the key itself works.)
 If Blender 2.79 is not auto-found, point at it once:
 
 ```powershell
@@ -374,8 +389,9 @@ $env:BLENDVOICE_BLENDER_EXE = "C:\path\to\blender-2.79-windows64\blender.exe"
 ```
 
 or double-click `start.bat`. It checks dependencies, prints diagnostics, and
-opens the small always-on-top bar (hold <kbd>F8</kbd> to talk, type as an
-alternative, <kbd>Esc</kbd><kbd>Esc</kbd> to stop).
+opens the **always-on-top chat overlay** (top-right of the screen): your words
+appear on the left as you speak or type, and BlendVoice types its replies out
+on the screen (hold <kbd>F8</kbd> to talk, <kbd>Esc</kbd><kbd>Esc</kbd> to stop).
 
 Headless one-shot (good for a first check without the mic):
 
