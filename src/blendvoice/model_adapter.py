@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import Config
-from .pricing import cost_from_usage, PriceModel, DEEPSEEK_FLASH, TOKENHARBOR_FLASH, Cost
+from .pricing import cost_from_usage, PriceModel, DEEPSEEK_FLASH, TOKENHARBOR_FLASH, TOKENHARBOR_FREE, Cost
 
 
 class ModelError(RuntimeError):
@@ -243,7 +243,11 @@ def create_adapter(config: Config) -> VisionAdapter:
         key = os.environ.get("BLENDVOICE_API_KEY")
         result = DeepSeekAdapter(config.model, key, base)
     if is_tokenharbor:
-        result.price = TOKENHARBOR_FLASH
-        if config.model in ("deepseek-flash", "deepseek-v4.1-flash-1214", ""):
-            result.model = "deepseek-v4.1-flash-1214"
+        # Token Harbor catalog: deepseek-v4.1-flash:free runs on the account's
+        # free allowance (0). The paid deepseek-v4.1-flash-1214 (and -fast /
+        # -ultrafast) variants need wallet balance. An explicit BLENDVOICE_MODEL
+        # is always kept as the user chose it.
+        if config.model in ("deepseek-flash", ""):
+            result.model = "deepseek-v4.1-flash:free"
+        result.price = TOKENHARBOR_FREE if str(result.model).endswith(":free") else TOKENHARBOR_FLASH
     return result

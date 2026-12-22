@@ -70,6 +70,19 @@ TOKENHARBOR_FLASH = PriceModel(
     output_peak=0.60,
 )
 
+# Token Harbor free-tier variant of the same model: billed $0 against the
+# account's free allowance, not against the wallet (so the cost line shows 0).
+TOKENHARBOR_FREE = PriceModel(
+    name="deepseek-v4.1-flash:free",
+    served_version="DeepSeek-V4.1-Flash-1214",
+    cache_hit_offpeak=0.0,
+    cache_hit_peak=0.0,
+    cache_miss_offpeak=0.0,
+    cache_miss_peak=0.0,
+    output_offpeak=0.0,
+    output_peak=0.0,
+)
+
 
 @dataclass
 class Cost:

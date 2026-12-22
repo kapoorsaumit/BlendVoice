@@ -456,7 +456,7 @@ def test_create_adapter_key_routing(monkeypatch):
 
 def test_create_adapter_tokenharbor(monkeypatch):
     from blendvoice.config import Config
-    from blendvoice.pricing import TOKENHARBOR_FLASH
+    from blendvoice.pricing import TOKENHARBOR_FREE, TOKENHARBOR_FLASH
 
     monkeypatch.setenv("BLENDVOICE_API_KEY", "thk_xxx")
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
@@ -464,18 +464,27 @@ def test_create_adapter_tokenharbor(monkeypatch):
     ad = MA.create_adapter(cfg)
     assert isinstance(ad, MA.GenericVisionAdapter)
     assert ad._key == "thk_xxx"
-    assert ad.model == "deepseek-v4.1-flash-1214"  # gateway model id
-    assert ad.price == TOKENHARBOR_FLASH
+    assert ad.model == "deepseek-v4.1-flash:free"  # free allowance model
+    assert ad.price == TOKENHARBOR_FREE
     assert ad.endpoint().endswith("/v1/chat/completions")
-    # an explicit model id is kept
-    cfg2 = Config(base_url="https://tokenharbor.ai", model="qwen3.7-max", adapter="generic")
+    # an explicit paid model id is kept and priced with the paid rate card
+    cfg2 = Config(base_url="https://tokenharbor.ai", model="deepseek-v4.1-flash-1214", adapter="generic")
     ad2 = MA.create_adapter(cfg2)
-    assert ad2.model == "qwen3.7-max"
+    assert ad2.model == "deepseek-v4.1-flash-1214"
     assert ad2.price == TOKENHARBOR_FLASH
+    # an explicit free id is kept too
+    cfg3 = Config(base_url="https://tokenharbor.ai", model="deepseek-v4.1-flash:free", adapter="generic")
+    ad3 = MA.create_adapter(cfg3)
+    assert ad3.model == "deepseek-v4.1-flash:free"
+    assert ad3.price == TOKENHARBOR_FREE
+    # a completely different explicit model is untouched
+    cfg4 = Config(base_url="https://tokenharbor.ai", model="qwen3.7-max", adapter="generic")
+    ad4 = MA.create_adapter(cfg4)
+    assert ad4.model == "qwen3.7-max"
 
 
 def test_tokenharbor_pricing_math():
-    from blendvoice.pricing import TOKENHARBOR_FLASH, cost_from_usage
+    from blendvoice.pricing import TOKENHARBOR_FLASH, TOKENHARBOR_FREE, cost_from_usage
     import datetime as _dt
 
     off = _dt.datetime(2026, 12, 22, 12, 0, tzinfo=_dt.timezone.utc)
@@ -486,6 +495,8 @@ def test_tokenharbor_pricing_math():
     c2 = cost_from_usage(u, price=TOKENHARBOR_FLASH, when=peak)
     assert c2.usd == (1000 * 0.15 + 500 * 0.60) / 1_000_000.0
     assert c2.peak is True
+    c3 = cost_from_usage(u, price=TOKENHARBOR_FREE, when=off)
+    assert c3.usd == 0.0
 
 
 def test_cost_estimated_when_no_usage():

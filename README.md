@@ -330,13 +330,18 @@ need a `DEEPSEEK_API_KEY` and were not measured yet.
 | Full 3D star (10-point, gold) | < 40 s | ~20 s, 15 turns |
 | 3D house (walls/roof/door/windows/chimney) | — | ~95 s, 33 turns |
 | Island map (water/island/mountain/river) | — | ~59 s, 21 turns |
-| End of speech to first action | < 3 s | *pending* (no API key on test machine) |
+| Live model turn (vision reply, free tier) | < 3 s | ~2–6 s; "say hello" run: 3 turns / 19.8 s |
+
+Above: geometry rows are measured with **real Blender input, scripted planner**
+(no live model call). The live row is measured end-to-end through Token Harbor's
+**free** `deepseek-v4.1-flash:free` (real Blender + real vision screenshots,
+cost $0.00). Voice (mic) end-to-end still pending a microphone test.
 
 ## 🗺 Roadmap
 
 - [x] **Base:** fork Freefall (MIT, pinned), audit, open Blender, add a cube, stop mid-action
 - [x] **Control:** shortcuts, typed numbers, operators, materials — star verified in real 2.79
-- [ ] **Voice:** push-to-talk, corrections, pause, takeover *(code written; live end-to-end pending an API key / mic test)*
+- [ ] **Voice:** push-to-talk, corrections, pause, takeover *(mic test pending; typed live end-to-end verified via the free Token Harbor tier)*
 - [x] **Range:** house, island map, star/gear recipes with materials
 - [x] **Hardening:** unit tests (47), stop-mid-action gate, recordings, one-command start
 
@@ -367,16 +372,17 @@ prices and balance):
 ```powershell
 $env:BLENDVOICE_ADAPTER   = "generic"
 $env:BLENDVOICE_BASE_URL  = "https://tokenharbor.ai"
-$env:BLENDVOICE_MODEL     = "deepseek-flash"      # auto-mapped to deepseek-v4.1-flash-1214 on this host
+$env:BLENDVOICE_MODEL     = "deepseek-flash"      # auto-mapped to deepseek-v4.1-flash:free (free allowance) on this host
 $env:BLENDVOICE_API_KEY   = "thk_live_..."
 ```
 
+On Token Harbor the default `:free` variant runs against the account's **free
+allowance** (billed $0). To use the paid, lower-latency variants instead, set
+`BLENDVOICE_MODEL` explicitly to e.g. `deepseek-v4.1-flash-1214` or
+`deepseek-v4.1-flash-1214-fast` (requires wallet balance).
 The key is used only for the configured host, is never stored in the repo, and
-is redacted from error messages. (Official DeepSeek pricing and Token Harbor
-pricing are priced and capped separately — the app uses the matching rate card
-per host. Tip from the live test: when the gateway says `HTTP 402`, the Token
-Harbor account needs a top-up or an active plan; the key itself works.)
-If Blender 2.79 is not auto-found, point at it once:
+is redacted from error messages. Official DeepSeek and Token Harbor use their
+matching rate cards (or the $0 free card). Blender 2.79 discovery follows:
 
 ```powershell
 $env:BLENDVOICE_BLENDER_EXE = "C:\path\to\blender-2.79-windows64\blender.exe"
