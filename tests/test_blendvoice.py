@@ -538,6 +538,22 @@ def test_ptt_combo_parsing():
     assert ptt_label("f8") == "f8"
 
 
+def test_local_log_file(tmp_path, monkeypatch):
+    from blendvoice import logs
+
+    p = tmp_path / "bv.log"
+    monkeypatch.setenv("BLENDVOICE_LOG_FILE", str(p))
+    lg = logs.setup_logging(None, level="DEBUG", force=True)
+    lg.info("hello-log-line %s", "world")
+    for h in list(lg.handlers):
+        h.flush()
+    text = p.read_text(encoding="utf-8")
+    assert "hello-log-line world" in text
+    for h in list(lg.handlers):
+        lg.removeHandler(h)
+        h.close()
+
+
 def test_stream_requires_key():
     ad = MA.VisionAdapter("m", None, "https://host")
     import asyncio

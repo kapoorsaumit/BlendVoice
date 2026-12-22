@@ -28,6 +28,7 @@ from tkinter import messagebox
 
 from .agent import TERMINAL, Agent, Callbacks
 from .config import Config
+from .logs import get_logger, setup_logging
 from .monitor import InputWatch
 from .voice import LocalWhisper, Recorder, Speaker, audio_is_silent, zero_audio
 
@@ -119,6 +120,8 @@ class BlendVoiceUI:
 
     def __init__(self, config: Config):
         self.config = config
+        setup_logging(config)
+        get_logger().info("ui starting: model=%s ptt=%s", config.model, config.ptt_key)
         self.q: "queue.Queue" = queue.Queue()
         self.agent = Agent(config, QueueCallbacks(self.q, self._confirm_from_worker))
         self.recorder = Recorder()
@@ -523,6 +526,7 @@ class BlendVoiceUI:
             return
         self.listen_owner = owner
         self.watch.ptt_grace(1.0)
+        get_logger().info("ptt listening started (%s)", owner)
         self.shell.itemconfig(self.state_item, text="● Listening…", fill=RED)
         self.detail_var.set("Hold the key/button and speak; release to transcribe locally.")
         self._set_sub("Listening… release to send", RED)
@@ -534,6 +538,7 @@ class BlendVoiceUI:
         self.listen_owner = None
         self.ptt_btn.configure(relief="raised", bg="#263145")
         self.watch.ptt_grace(1.0)
+        get_logger().info("ptt listening stopped")
         audio = self.recorder.stop()
         if audio_is_silent(audio):
             zero_audio(audio)
@@ -551,6 +556,7 @@ class BlendVoiceUI:
     def _transcribe_worker(self, audio) -> None:
         try:
             text = self.whisper.transcribe(audio)
+            get_logger().info("transcribed: %s", " ".join(str(text or "").split())[:200])
         finally:
             zero_audio(audio)
         self.q.put(("voice_text", text))
@@ -588,6 +594,10 @@ class BlendVoiceUI:
             box["result"] = bool(messagebox.askyesno("BlendVoice — confirm", question, parent=self.root, icon="warning"))
         except Exception:
             box["result"] = False
+        try:
+            get_logger().info("confirm dialog answered=%s question=%s", box["result"], " ".join(str(question).split())[:160])
+        except Exception:
+            pass
         box["event"].set()
 
     # ------------------------------------------------------------------ queue pump
@@ -708,6 +718,8 @@ class BlendVoiceUI:
 
 
 def run_ui(config: Config | None = None) -> int:
-    ui = BlendVoiceUI(config or Config())
+    cfg = config or Config()
+    setup_logging(cfg)
+    ui = BlendVoiceUI(cfg)
     ui.root.mainloop()
     return 0

@@ -30,6 +30,7 @@ from .config import HELPER_SCRIPT, Config
 from .coords import FrameGeometry, norm_to_screen
 from .helper_status import read_status, summarize
 from .input_ctl import FocusLost, InputBlocked, InputController, StopRequested
+from .logs import get_logger
 from .model_adapter import Cost, ModelError, VisionAdapter, create_adapter, user_content
 from .pricing import DailyBudget, estimate_upper_bound
 from .prompt import build_system_prompt, observation_text
@@ -48,6 +49,21 @@ from .windows import (
 
 STATES = ("idle", "running", "waiting_input", "awaiting_confirm", "paused", "stopped", "done", "error")
 TERMINAL = {"idle", "stopped", "done", "error"}
+MAX_RECOVERIES = 4  # automatic "send the screenshot back to the model to diagnose" turns per run
+
+
+def _short_fields(data: dict[str, Any], limit: int = 420) -> str:
+    """Compact one-line rendering of event fields for the log file."""
+    out: dict[str, Any] = {}
+    for k, v in data.items():
+        if isinstance(v, str) and len(v) > 260:
+            v = v[:260] + "…"
+        out[k] = v
+    try:
+        s = json.dumps(out, ensure_ascii=False, default=str)
+    except Exception:
+        s = str(out)
+    return s if len(s) <= limit else s[:limit] + "…"
 
 # A frame counts as changed when more than this fraction of pixels differ by
 # more than the brightness level below.
@@ -213,6 +229,8 @@ class Agent:
         self._done_once = False
         self._last_reply_sig = ""
         self._reply_repeat = 0
+        self._issue: str | None = None
+        self._recoveries = 0
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -232,17 +250,38 @@ class Agent:
         self.state = state
         self.detail = detail
         try:
+            get_logger().info("state=%s %s", state, " ".join(str(detail or "").split())[:240])
+        except Exception:
+            pass
+        try:
             self.cb.on_state(state, detail)
         except Exception:
             pass
 
     def _transcript(self, role: str, text: str) -> None:
         try:
+            get_logger().info("transcript[%s] %s", role, " ".join(str(text or "").split())[:300])
+        except Exception:
+            pass
+        try:
             self.cb.on_transcript(role, text)
         except Exception:
             pass
 
     def _event(self, kind: str, **data: Any) -> None:
+        # 1) always log locally (rotating file in the data dir)
+        try:
+            lg = get_logger()
+            line = "%s %s" % (kind, _short_fields(data))
+            if kind in ("failure", "model_error", "stop", "finish"):
+                lg.warning(line)
+            elif kind in ("action", "action_result"):
+                lg.debug(line)
+            else:
+                lg.info(line)
+        except Exception:
+            pass
+        # 2) also keep the per-run recording events.jsonl when recording
         if self._record_dir is None:
             return
         try:
@@ -303,6 +342,8 @@ class Agent:
         self._done_once = False
         self._last_reply_sig = ""
         self._reply_repeat = 0
+        self._issue = None
+        self._recoveries = 0
         self._failure.reset()
         self._record_count = 0
 
@@ -748,6 +789,8 @@ class Agent:
                 if verifying:
                     claim = self._verify_summary or ""
                     self._verify_summary = None
+                    self._last_reply_sig = ""  # the same done reply is expected here
+                    self._reply_repeat = 0
                     frame = self._capture(tag="verification")
                     self._prev_frame = frame
                     self._prev_change_sig = ""
@@ -771,7 +814,28 @@ class Agent:
                     feedback = []
                     user_lines = []
                 else:
-                    frame = self._capture(tag=f"turn-{self.turn + 1:03d}-before")
+                    issue = self._issue
+                    self._issue = None
+                    recovery_note = ""
+                    if issue and self._recoveries < MAX_RECOVERIES:
+                        # Self-repair turn: send the FRESH screenshot + what went
+                        # wrong back to the model and let it diagnose and fix it.
+                        self._recoveries += 1
+                        tag = f"issue-{self._recoveries:02d}-turn-{self.turn + 1:03d}"
+                        self._event("recovery_turn", n=self._recoveries, issue=str(issue)[:500])
+                        recovery_note = (
+                            f"ISSUE RECOVERY TURN {self._recoveries}: {issue} "
+                            "A FRESH screenshot of the Blender window taken AFTER the problem is attached, together with the helper facts above. "
+                            "Look carefully at the screenshot to diagnose what actually happened, then reply with a JSON Lines batch that fixes it. "
+                            "Do NOT repeat the action that just failed - choose a different method (different coordinates, another menu or operator search, "
+                            "escape to cancel, or undo the bad step). Only emit done when the result is visibly correct."
+                        )
+                    elif issue:
+                        feedback.append("ISSUE (recovery limit reached, be careful): " + str(issue))
+                        tag = f"turn-{self.turn + 1:03d}-before"
+                    else:
+                        tag = f"turn-{self.turn + 1:03d}-before"
+                    frame = self._capture(tag=tag)
                     # ---- "no visible change" failure detection for the previous batch
                     if self._prev_frame is not None and self._prev_change_sig:
                         if not frame_changed(self._prev_frame.img, frame.img):
@@ -783,6 +847,10 @@ class Agent:
                             self._event("failure", key=note.key, level=note.level)
                             if note.level >= 3:
                                 raise RunStopped("stopped", note.message)
+                            if note.level >= 2:
+                                self._issue = (
+                                    f"No visible change after {self._prev_change_desc} (attempt {note.level} in a row)."
+                                )
                     self._prev_frame = frame
                     self._prev_change_sig = ""
                     self._prev_change_desc = ""
@@ -796,6 +864,7 @@ class Agent:
                         feedback=feedback,
                         user_lines=user_lines,
                         window_line=f"{frame.win.client_size[0]}x{frame.win.client_size[1]} client px, image {frame.image_size[0]}x{frame.image_size[1]}, capture={frame.method}",
+                        history_note=recovery_note,
                     )
                     feedback = []
                     user_lines = []
@@ -862,7 +931,7 @@ class Agent:
                 else:
                     self._last_reply_sig = sig
                     self._reply_repeat = 0
-                if self._reply_repeat >= 1:
+                if not verifying and self._reply_repeat >= 1:
                     rnote = self._failure.record(
                         "repeat:" + sig[:60],
                         f"Your last {self._reply_repeat + 1} replies were IDENTICAL and produced no progress.",
@@ -870,6 +939,10 @@ class Agent:
                     self._event("failure", key=rnote.key, level=rnote.level)
                     if rnote.level >= 3:
                         raise RunStopped("stopped", rnote.message)
+                    self._issue = (
+                        rnote.message + " The previous identical batch was NOT executed. Diagnose from the next fresh"
+                        " screenshot why it was making no progress and choose a different action."
+                    )
                     feedback.append(
                         rnote.message
                         + " Do NOT resend the same batch. Change method now: look at the new screenshot, pick different coordinates or another menu/operator search, or undo the last step."
@@ -890,6 +963,8 @@ class Agent:
                         msg += " " + note.message
                     if note.level >= 3:
                         raise RunStopped("stopped", note.message)
+                    if note.level >= 2:
+                        self._issue = f"Your previous reply could not be used: {err}."
                     feedback.append(msg)
                     self._event("failure", key=note.key, level=note.level)
                     continue
@@ -1130,6 +1205,8 @@ class Agent:
                 self._event("failure", key=note.key, level=note.level)
                 if note.level >= 3:
                     raise RunStopped("stopped", note.message)
+                if note.level >= 2:
+                    self._issue = f"Input failed for {action.brief()}: {exc}. Nothing was sent."
                 break
             if self._current_action_changes and name not in ("move", "wait_until_changed"):
                 # The last change is now the assistant's (undo becomes allowed

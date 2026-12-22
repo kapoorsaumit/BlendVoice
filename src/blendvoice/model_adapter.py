@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .config import Config
+from .logs import get_logger
 from .pricing import cost_from_usage, PriceModel, DEEPSEEK_FLASH, TOKENHARBOR_FLASH, TOKENHARBOR_FREE, Cost
 
 
@@ -107,6 +108,8 @@ class VisionAdapter:
         self.last_usage = {}
         stats = self.last_stats = RequestStats()
         payload = self.payload(messages, max_tokens)
+        log = get_logger()
+        log.debug("model request start model=%s messages=%d max_tokens=%d", self.model, len(messages), max_tokens)
         timeout = httpx.Timeout(connect=10.0, read=self.timeout_s, write=30.0, pool=10.0)
         client = httpx.AsyncClient(timeout=timeout)
         self._client = client
@@ -122,6 +125,7 @@ class VisionAdapter:
                     except Exception:
                         pass
                     retry = resp.status_code in (429, 500, 502, 503, 504)
+                    log.warning("model HTTP %s: %s", resp.status_code, _sanitize(str(msg), self._key))
                     raise ModelError(
                         f"DeepSeek API HTTP {resp.status_code}: {_sanitize(str(msg), self._key)}",
                         status=resp.status_code,
@@ -160,6 +164,13 @@ class VisionAdapter:
             stats.finished_at = time.monotonic()
             self.last_usage = dict(self.last_usage or {})
             stats.usage = dict(self.last_usage)
+            log.info(
+                "model stream done model=%s tokens=%s completion=%s finish=%s",
+                self.model,
+                self.last_usage.get("total_tokens"),
+                self.last_usage.get("completion_tokens"),
+                stats.finish_reason,
+            )
         except httpx.TimeoutException as exc:
             raise ModelError(f"Model request timed out ({type(exc).__name__}). Check the network and try again.", retryable=True) from None
         except httpx.HTTPError as exc:

@@ -419,6 +419,22 @@ python -m blendvoice --check   # environment diagnostics
 A run keeps a recording under `~/.blendvoice/runs/`: the screenshot before/after
 every action, the events JSONL and the final verification image.
 
+### Logs & self-repair
+
+- **Logs:** every run appends to a rotating local log at
+  `~/.blendvoice/blendvoice.log` — state changes, model requests (model id,
+  HTTP status, token usage), replies, actions, failures, recovery turns,
+  confirmations and costs. `python -m blendvoice --check` prints the exact
+  path. API keys are never written to it and nothing is uploaded.
+  `BLENDVOICE_LOG_LEVEL=DEBUG` adds every action/result line;
+  `BLENDVOICE_LOG_FILE=<path>` moves the file.
+- **Self-repair turns:** when something goes wrong (a failure repeats, a reply
+  can't be used, the same batch is sent twice, an input fails), BlendVoice
+  captures a **fresh screenshot** and sends it back to the model with the issue
+  description and helper facts, asking it to diagnose from the screen what
+  happened and reply with a corrective JSON batch. Up to 4 recovery turns per
+  run; each one is logged as `recovery_turn` and recorded as `issue-NN-*.jpg`.
+
 ## 💡 What would you ask it to make?
 
 [**Open an issue with one sentence.**](https://github.com/kapoorsaumit/BlendVoice/issues/new?title=%22Make%20me%20a...%22) The best ones may become test cases.

@@ -162,6 +162,12 @@ def run_check(config: Config) -> int:
     except Exception as exc:
         print(f"resolved model: error {exc}")
     print(f"push-to-talk: {config.ptt_key}")
+    try:
+        from .logs import log_file
+
+        print(f"log file: {log_file(config)} (BLENDVOICE_LOG_LEVEL=DEBUG for every action; nothing is uploaded)")
+    except Exception:
+        pass
     key = config.api_key()
     print(f"DEEPSEEK_API_KEY present: {bool(os.environ.get('DEEPSEEK_API_KEY'))}; key source: {config.key_source() or 'none'}")
     if not key:
@@ -233,6 +239,12 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _apply_env_args(args)
     config = Config()
+    try:
+        from .logs import setup_logging
+
+        setup_logging(config)
+    except Exception:
+        pass
     if args.check:
         return run_check(config)
     if args.text:
