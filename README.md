@@ -513,6 +513,21 @@ See [`web/README.md`](web/README.md) for the folder layout, props, why
 A run keeps a recording under `~/.blendvoice/runs/`: the screenshot before/after
 every action, the events JSONL and the final verification image.
 
+### Tests
+
+Install the runtime plus test dependencies in a virtual environment:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest tests/test_blendvoice.py -p no:anyio -q
+```
+
+`requirements.txt` contains only BlendVoice's runtime packages. `requirements-dev.txt`
+adds pytest and the inherited Freefall dependencies (`websockets`, `mcp`,
+`pydantic`, ...) needed if you run the full `pytest tests/` suite; those full-suite
+tests also target the upstream Freefall project, so `tests/test_blendvoice.py` is
+the BlendVoice test file.
+
 ### Logs & self-repair
 
 - **Logs:** every run appends to a rotating local log at

@@ -2336,6 +2336,15 @@ def test_adapter_reuses_one_http_client_and_stable_prompt_is_first(monkeypatch):
     assert payload["messages"][0]["role"] == "system" and payload["messages"][0]["content"].startswith(P.BASE_PROMPT)
 
 
+def test_dev_requirements_document_full_test_dependencies():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    dev = (root / "requirements-dev.txt").read_text(encoding="utf-8")
+    assert "-r requirements.txt" in dev and "pytest" in dev and "websockets" in dev and "mcp" in dev
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert "requirements-dev.txt" in readme and "test_blendvoice.py" in readme
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config
