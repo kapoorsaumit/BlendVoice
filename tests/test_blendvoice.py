@@ -2363,6 +2363,23 @@ def test_out_of_grid_coordinates_reported_not_silently_clamped():
     assert ok and ok[0].args["x"] == 955 and ok[0].args["y"] == 210
 
 
+def test_look_only_batch_has_no_nochange_failure_key(monkeypatch):
+    from blendvoice import agent as AM
+    from blendvoice import actions as A
+    from blendvoice import input_ctl as IC
+    from blendvoice.config import Config
+    from types import SimpleNamespace
+    b = _FakeBackend()
+    ic = IC.InputController(backend=b)
+    monkeypatch.setattr(ic, "_check", lambda: None)
+    ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"), controller=ic)
+    fr = SimpleNamespace(geo=SimpleNamespace(client_origin=(0, 0), client_size=(100, 100)), win=SimpleNamespace(hwnd=1), img=object())
+    monkeypatch.setattr(ag, "_capture", lambda tag="frame": SimpleNamespace(img=object(), win=SimpleNamespace(hwnd=1)))
+    acts = A.parse_actions('{"action":"look"}').actions
+    ag._execute_batch(acts, fr)
+    assert ag._batch_sig == "" and ag._batch_had_change is False
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config

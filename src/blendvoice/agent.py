@@ -2549,7 +2549,7 @@ class Agent:
                         self._batch_feedback.append(pfb)
                         self._event("properties_fact", message=pfb)
             self._try_sleep(0.09)
-        if actions:
+        if actions and self._batch_had_change:
             self._batch_sig = batch_failure_key(actions)
             if not self._batch_desc:
                 self._batch_desc = " ; ".join(a.brief() for a in actions)[:160]
