@@ -1053,9 +1053,15 @@ class Agent:
                         pass
                     self._emit_cost(cost)
                     self._event("reply", turn=self.turn, text=text, cost=cost.as_dict())
-                    # ---- repeat-loop breaker: an identical reply repeated means the
-                    # model is stuck (e.g. clicking a spot that does nothing). Tell it
-                    # to change method at once; after 3 identical replies, stop.
+                    # ---- repeat-loop breaker. An identical reply usually means the
+                    # model is stuck, but BLOCKING it deadlocks weak models: with the
+                    # screenshot unchanged they deterministically emit the same batch
+                    # again, so the same state must be re-planned by the same model
+                    # (observed live: "Maximize Area"/"View Top" blocked 4x and the run
+                    # stopped without ever trying it). Instead: EXECUTE the repeated
+                    # batch, tell the model to change method if the screen did not
+                    # improve, and stop only after 3 identical executions. Batches that
+                    # truly do nothing are caught by the visible-change check below.
                     sig = " ".join((text or "").split())
                     if sig and sig == self._last_reply_sig:
                         self._reply_repeat += 1
@@ -1063,22 +1069,21 @@ class Agent:
                         self._last_reply_sig = sig
                         self._reply_repeat = 0
                     if not verifying and self._reply_repeat >= 1:
-                        rnote = self._failure.record(
-                            "repeat:" + sig[:60],
-                            f"Your last {self._reply_repeat + 1} replies were IDENTICAL and produced no progress.",
+                        rtext = (
+                            f"Your last {self._reply_repeat + 1} replies were IDENTICAL, so the identical batch is"
+                            " executed once more. If the next screenshot shows no result, CHANGE METHOD: different"
+                            " coordinates, another menu/operator search, or undo the last step."
                         )
-                        self._event("failure", key=rnote.key, level=rnote.level)
-                        if rnote.level >= 3:
-                            raise RunStopped("stopped", rnote.message)
-                        self._issue = (
-                            rnote.message + " The previous identical batch was NOT executed. Diagnose from the next fresh"
-                            " screenshot why it was making no progress and choose a different action."
-                        )
-                        feedback.append(
-                            rnote.message
-                            + " Do NOT resend the same batch. Change method now: look at the new screenshot, pick different coordinates or another menu/operator search, or undo the last step."
-                        )
-                        continue
+                        self._event("failure", key="repeat:" + sig[:60], level=self._reply_repeat)
+                        if self._reply_repeat >= 3:
+                            raise RunStopped(
+                                "stopped",
+                                "Your last 4 replies were IDENTICAL and produced no progress. The same attempt failed"
+                                " 3 times; stopping and reporting.",
+                            )
+                        feedback.append(rtext)
+                        if self._reply_repeat >= 2:
+                            self._issue = f"Your replies keep being IDENTICAL ({self._reply_repeat + 1} in a row)."
                     # ---- cycle detector: A,B,A,B ... the same two batches alternating
                     self._reply_hist.append(sig)
                     if len(self._reply_hist) > 6:
@@ -1098,12 +1103,12 @@ class Agent:
                         self._event("failure", key=pair_key, level=cnote.level)
                         if cnote.level >= 3:
                             raise RunStopped("stopped", cnote.message)
-                        self._issue = (
-                            cnote.message
-                            + " Diagnose from the next fresh screenshot why these two batches make no progress and choose a COMPLETELY different approach."
-                        )
-                        feedback.append(cnote.message + " Do not send either of those two batches again; try a different menu, shortcut or coordinate.")
-                        continue
+                        feedback.append(cnote.message + " Do not send either of those two batches again; try a differently named menu/operator or a different coordinate.")
+                        if cnote.level >= 2:
+                            self._issue = (
+                                cnote.message
+                                + " Diagnose from the next fresh screenshot why these two batches make no progress and choose a COMPLETELY different approach."
+                            )
                     # ---- parse
                     parsed = parse_actions(text)
                     if not parsed.actions:

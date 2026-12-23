@@ -114,8 +114,11 @@ class InputWatch:
                 return
             if kind == "mouse_move":
                 # Ignore hand jitter / touchpad wobble: it takes 3+ move events in
-                # quick succession AND at least 24 px of pointer travel from where
+                # quick succession AND at least 40 px of pointer travel from where
                 # the streak started before it counts as the user moving the mouse.
+                # (Observed live: nudging the mouse after the window gained focus
+                # moved it ~25-35 px and paused the run; a deliberate move is
+                # normally well over 100 px.)
                 if now - self._last_move_at > 0.3 or self._move_origin is None:
                     self._move_streak = 0
                     self._move_origin = _cursor_pos()
@@ -124,7 +127,7 @@ class InputWatch:
                 cx, cy = _cursor_pos()
                 ox, oy = self._move_origin
                 moved = max(abs(cx - ox), abs(cy - oy))
-                if self._move_streak < 3 or moved < 24:
+                if self._move_streak < 3 or moved < 40:
                     return
             else:
                 self._move_streak = 0

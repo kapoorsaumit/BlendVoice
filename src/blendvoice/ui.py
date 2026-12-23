@@ -699,6 +699,10 @@ class BlendVoiceUI:
         if self.listen_owner is None:
             self.shell.itemconfig(self.state_item, text=labels.get(state, state), fill=colors.get(state, FG))
             self.detail_var.set(short[:300])
+            if state in ("stopped", "done", "error", "idle"):
+                # Do not leave a stale "Paused — click here to Resume" hint behind
+                # after the run has stopped/done (seen in a live screenshot).
+                self.action_var.set("")
         if state == "waiting_input":
             self._set_placeholder("Type your answer…")
             if self.listen_owner is None:

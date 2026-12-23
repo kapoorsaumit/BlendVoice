@@ -118,6 +118,27 @@ _Labels: **real Blender** = real input into Blender 2.79 + helper facts;
    maximized or hidden … restore it first (space → 'Maximize Area' / 'Back to
    Previous')` whenever the normal 5-editor layout is not intact, and the
    prompt says every fixed coordinate is valid only in the normal layout.
+11. **Identical-reply breaker deadlocked the run (live, run 20261223-134708,
+   "make a wall side by side room … bucket, broom, cleaning cloth")**: the free
+   model built a floor slab plus wall cubes, then repeated "Maximize Area"
+   (pointer at the viewport, so it toggled the viewport instead of the
+   Properties panel). The repeat breaker *blocked* the identical batch and
+   re-asked the model with the same screenshot; the deterministic model sent
+   the identical "View Top" batch back 3 times and the run stopped with
+   "Your last 3 replies were IDENTICAL and produced no pr…" without "View Top"
+   ever being executed. Fixed: identical/alternating batches are now EXECUTED
+   (first repeat executed once more, feedback tells the model to change method,
+   max 3 identical executions, cycle A-B-A-B allowed twice before stopping) and
+   the visible-change check does the stopping. This removes the block-and-
+   re-ask deadlock. Verified: 66 unit tests pass; live re-run with the model
+   still pending (needs the UI restarted to load the new code).
+12. **One more mouse pause in the same live run**: at 13:48:26, mid-turn,
+   the run paused with "Paused: you used the mouse/keyboard in Blender
+   (mouse_move)" — a ~25-35 px hand nudge after launch. The travel threshold
+   was raised from 24 px to 40 px (still: 3+ move events within 0.3 s AND
+   ≥40 px); plus 1.2–1.8 s takeover grace after focus/launch. The final
+   screenshot also showed a stale "Paused — click the pill…" line under a
+   Stopped pill; terminal/idle states now clear that line.
 
 ## 4. Safety, privacy, spending
 
