@@ -383,8 +383,24 @@ def parse_actions(text: str, max_batch: int = MAX_BATCH) -> ParsedBatch:
             batch.errors.append(f"item {idx + 1}: not a JSON object")
             continue
         raw_name = obj.get("action", obj.get("name", obj.get("tool")))
+        if raw_name is None and len(obj) == 1:
+            # Tolerate common shorthand forms the model sometimes emits:
+            # {"look": {}}, {"click": {"x": 1, "y": 2}}, {"key": "escape"}.
+            (only_key, only_val), = obj.items()
+            cand = str(only_key).strip().lower().replace("-", "_").replace(" ", "_")
+            if cand in ACTION_NAMES:
+                if isinstance(only_val, dict):
+                    obj = {**only_val, "action": cand}
+                elif only_val is None or only_val == "":
+                    obj = {"action": cand}
+                else:
+                    arg = "text" if cand in ("type", "say", "ask") else "key" if cand == "key" else "name"
+                    obj = {"action": cand, arg: only_val}
+                raw_name = cand
         if raw_name is None:
-            batch.errors.append(f"item {idx + 1}: missing \"action\" field")
+            batch.errors.append(
+                f'item {idx + 1}: missing "action" field — every line must be a JSON object like {{"action": "look"}}'
+            )
             continue
         name = str(raw_name).strip().lower().replace("-", "_").replace(" ", "_")
         try:

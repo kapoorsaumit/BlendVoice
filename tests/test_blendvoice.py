@@ -666,14 +666,61 @@ def test_watch_ptt_left_right_alt_and_mouse_jitter(monkeypatch):
     w._on_input("key_down", 0x20, time.monotonic())
     assert taken == []
     assert w._ptt_until > 0
-    # after the grace window, one or two mouse_move jitters are ignored; 3+ count
+    # after the grace window, small hand jitter (< 24 px) is ignored even with 3+ moves;
+    # a real movement (3+ moves and >= 24 px travel) counts as takeover
     w._ptt_until = 0.0
     monkeypatch.setattr(M, "foreground_info", lambda: (1, 2, "blender.exe", "Blender"))
-    w._on_input("mouse_move", None, time.monotonic())
-    w._on_input("mouse_move", None, time.monotonic())
+
+    def feed(vals):
+        it = iter(vals)
+        state = {"v": vals[0]}
+
+        def nxt():
+            try:
+                state["v"] = next(it)
+            except StopIteration:
+                pass
+            return state["v"]
+
+        return nxt
+
+    monkeypatch.setattr(M, "_cursor_pos", feed([(100, 100), (103, 100), (102, 101), (105, 100), (105, 100), (106, 100)]))
+    for _ in range(4):
+        w._on_input("mouse_move", None, time.monotonic())
     assert taken == []
-    w._on_input("mouse_move", None, time.monotonic())
+    time.sleep(0.35)  # new movement streak
+    monkeypatch.setattr(M, "_cursor_pos", feed([(200, 200), (210, 200), (220, 200), (235, 200), (250, 200), (260, 200)]))
+    for _ in range(4):
+        w._on_input("mouse_move", None, time.monotonic())
     assert taken == ["mouse_move"]
+
+
+def test_local_greeting_is_instant_without_model_or_blender():
+    from blendvoice.agent import Agent, Callbacks, local_reply_for
+    from blendvoice.config import Config
+
+    assert local_reply_for("Hello, hi") == "Hello! What should I build in Blender?"
+    assert local_reply_for("hello") and local_reply_for("thanks!")
+    assert local_reply_for("open blender and make a bucket") is None
+    seen: list[tuple[str, str]] = []
+
+    class CB(Callbacks):
+        def on_transcript(self, role: str, text: str) -> None:
+            seen.append((role, text))
+
+        def on_state(self, state: str, detail: str = "") -> None:
+            seen.append((state, detail))
+
+    ag = Agent(Config(), CB(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    ag.submit_text("Hello, hi")
+    assert ag.state == "done" and ag.turn == 0  # no model call, no task started
+    assert any(r == "assistant" and t.startswith("Hello!") for r, t in seen)
+
+
+def test_parse_shorthand_single_key_objects():
+    batch = A.parse_actions('{"look": {}}\n{"click": {"x": 10, "y": 20}}\n{"key": "escape"}')
+    assert [a.name for a in batch.actions] == ["look", "click", "key"]
+    assert batch.actions[1].args["x"] == 10.0 and batch.actions[2].args["key"] == "escape"
 
 
 def test_refocus_only_when_own_overlay_has_foreground(monkeypatch):

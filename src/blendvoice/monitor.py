@@ -23,6 +23,20 @@ from .windows import foreground_info
 VK_F8 = 0x77
 
 
+def _cursor_pos() -> tuple[int, int]:
+    """Current physical pointer position (used to ignore hand jitter on the mouse)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        pt = wintypes.POINT()
+        if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+            return int(pt.x), int(pt.y)
+    except Exception:
+        pass
+    return (0, 0)
+
+
 class InputWatch:
     def __init__(
         self,
@@ -50,6 +64,7 @@ class InputWatch:
         self._ptt_until = 0.0
         self._move_streak = 0
         self._last_move_at = 0.0
+        self._move_origin: tuple[int, int] | None = None
         self._lock = threading.Lock()
         self.started = False
         self.takeovers = 0
@@ -98,19 +113,26 @@ class InputWatch:
             if now < self._ptt_until:
                 return
             if kind == "mouse_move":
-                # Ignore tiny nudges/jitter: only 3+ move events in quick succession
-                # count as the user really moving the mouse in Blender.
-                if now - self._last_move_at > 0.3:
+                # Ignore hand jitter / touchpad wobble: it takes 3+ move events in
+                # quick succession AND at least 24 px of pointer travel from where
+                # the streak started before it counts as the user moving the mouse.
+                if now - self._last_move_at > 0.3 or self._move_origin is None:
                     self._move_streak = 0
+                    self._move_origin = _cursor_pos()
                 self._last_move_at = now
                 self._move_streak += 1
-                if self._move_streak < 3:
+                cx, cy = _cursor_pos()
+                ox, oy = self._move_origin
+                moved = max(abs(cx - ox), abs(cy - oy))
+                if self._move_streak < 3 or moved < 24:
                     return
             else:
                 self._move_streak = 0
+                self._move_origin = None
         if not self.is_active():
             with self._lock:
                 self._move_streak = 0
+                self._move_origin = None
             return
         _h, _p, name, _c = foreground_info()
         if "blender" not in (name or ""):
@@ -118,6 +140,7 @@ class InputWatch:
             return
         with self._lock:
             self._move_streak = 0
+            self._move_origin = None
         self.takeovers += 1
         try:
             self.on_takeover(kind)

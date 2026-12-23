@@ -53,6 +53,37 @@ STATES = ("idle", "running", "waiting_input", "awaiting_confirm", "paused", "sto
 TERMINAL = {"idle", "stopped", "done", "error"}
 MAX_RECOVERIES = 4  # automatic "send the screenshot back to the model to diagnose" turns per run
 
+_GREETING_WORDS = {"hi", "hello", "hey", "hiya", "howdy", "yo", "there", "greetings"}
+_LOCAL_PHRASE_REPLIES = {
+    "how are you": "I'm ready to help — what should we build in Blender?",
+    "how are you doing": "I'm ready to help — what should we build in Blender?",
+    "how's it going": "All set — what should we build in Blender?",
+    "thanks": "You're welcome!",
+    "thank you": "You're welcome!",
+    "thank you so much": "You're welcome!",
+    "thx": "You're welcome!",
+    "good morning": "Good morning! What should I build in Blender?",
+    "good afternoon": "Good afternoon! What should I build in Blender?",
+    "good evening": "Good evening! What should I build in Blender?",
+    "bye": "Goodbye!",
+    "goodbye": "Goodbye!",
+}
+
+
+def local_reply_for(text: str) -> str | None:
+    """Instant local replies for greetings / thanks: no model call, no Blender
+    launch, no screenshot. Keeps 'hi' a one-word, zero-latency answer."""
+    low = " ".join((text or "").lower().split()).strip(" .!?")
+    if not low:
+        return None
+    if low in _LOCAL_PHRASE_REPLIES:
+        return _LOCAL_PHRASE_REPLIES[low]
+    words = [w.strip(".,!?;:'\"") for w in low.replace(",", " ").split()]
+    words = [w for w in words if w]
+    if words and all(w in _GREETING_WORDS for w in words):
+        return "Hello! What should I build in Blender?"
+    return None
+
 
 def _short_fields(data: dict[str, Any], limit: int = 420) -> str:
     """Compact one-line rendering of event fields for the log file."""
@@ -396,6 +427,16 @@ class Agent:
             if self.state == "paused":
                 self.resume()
             return
+        if self.state in TERMINAL:
+            quick = local_reply_for(text)
+            if quick:
+                self._transcript("assistant", quick)
+                self._set_state("done", quick)
+                try:
+                    self.cb.on_speak(quick)
+                except Exception:
+                    pass
+                return
         with self._lock:
             if self.state in ("running", "awaiting_confirm", "paused", "waiting_input"):
                 self._event("user", text=text, during=self.state)
@@ -653,9 +694,10 @@ class Agent:
         # window appears (startup/splash). Real-Blender probes showed the first
         # keys being swallowed without this settle time.
         time.sleep(2.0)
-        self._suppress_takeover(0.8)
+        self._suppress_takeover(1.8)  # the freshly focused window must not be paused by a stray hand movement
         focus_window(win.hwnd)
         time.sleep(0.5)
+        self._suppress_takeover(1.2)
         return (
             f"Launched Blender 2.79 from {exe} (pid {win.pid}); window {win.client_size[0]}x{win.client_size[1]}. "
             "Startup finished; dismiss the splash screen with key escape if it is still visible."
@@ -1366,6 +1408,8 @@ class Agent:
                 return "Focus failed: no Blender window. Use launch_blender."
             self._suppress_takeover(0.8)
             ok = focus_window(win.hwnd)
+            if ok:
+                self._suppress_takeover(1.2)
             self._event("focus", ok=ok)
             return "Blender is now the foreground window." if ok else "Focus failed: could not bring Blender to the foreground."
         return self._launch_or_focus()

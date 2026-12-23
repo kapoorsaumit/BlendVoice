@@ -211,6 +211,10 @@ class BlendVoiceUI:
         )
 
     def _on_pill_click(self, _e=None) -> None:
+        # While paused, clicking the pill resumes (the subtitle says so).
+        if self.agent.state == "paused":
+            self.agent.resume()
+            return
         self._set_expanded(not self._expanded)
 
     def _set_expanded(self, flag: bool) -> None:
@@ -704,8 +708,8 @@ class BlendVoiceUI:
             if not self._placeholder_on:
                 self._set_placeholder("Type a new request…")
         elif state == "paused":
-            self.action_var.set("Paused — press Resume; the screen is re-checked on resume.")
-            self._set_sub("Paused — click to Resume", AMBER)
+            self.action_var.set("Paused — click the pill (or the Resume button) to continue; the screen is re-checked on resume.")
+            self._set_sub("Paused — click here to Resume", AMBER)
         elif state == "running":
             if not self._typing_running and detail and not self._sub_text.startswith("BlendVoice"):
                 self._set_sub(detail, BLUE)
