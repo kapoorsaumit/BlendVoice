@@ -189,6 +189,8 @@ class InputController:
                 self.backend.post(OSEvent("mouse_up", button=b))
             except Exception:
                 pass
+            if self.held_button == b:
+                self.held_button = None
         for k in reversed(keys):
             try:
                 self.backend.post(OSEvent("key_up", key=k))
@@ -197,6 +199,16 @@ class InputController:
         for k in keys:
             if k in self.held_keys:
                 self.held_keys.remove(k)
+
+    def _release_emergency(self) -> None:
+        """Immediately release every key/button this controller still holds
+        (used on FocusLost, Stop and any exception mid-gesture)."""
+        keys = list(self.held_keys)
+        button = self.held_button
+        self.held_keys.clear()
+        self.held_button = None
+        if keys or button:
+            self._release_untracked(keys, button)
 
     def release_all(self, cancel_operation: bool = True) -> None:
         """Release every held key and mouse button, then cancel an unfinished
@@ -222,29 +234,42 @@ class InputController:
             self.key_down(key)
             try:
                 self._sleep(hold_ms / 1000.0)
-            finally:
-                if key in self.held_keys:
-                    self.key_up(key)
+            except BaseException:
+                self._release_emergency()
+                raise
+            try:
+                self.key_up(key)
+            except BaseException:
+                self._release_emergency()
+                raise
 
     def hotkey(self, keys: list[str], hold_ms: float = 40) -> None:
         mods, mains = key_combo(keys)
         with self._lock:
             pressed: list[str] = []
             try:
-                for m in mods:
-                    if m not in self.held_keys:
-                        self.key_down(m)
-                        pressed.append(m)
-                    self._sleep(0.025)
-                # If the caller already holds modifiers, keep them; otherwise the
-                # pressed list holds them and is released after the main keys.
-                if not mains:
-                    self._sleep(hold_ms / 1000.0)
-                for k in mains:
-                    self.key_down(k)
-                    self._sleep(hold_ms / 1000.0)
-                    self.key_up(k)
-                    self._sleep(0.015)
+                try:
+                    for m in mods:
+                        if m not in self.held_keys:
+                            self.key_down(m)
+                            pressed.append(m)
+                        self._sleep(0.025)
+                    # If the caller already holds modifiers, keep them; otherwise the
+                    # pressed list holds them and is released after the main keys.
+                    if not mains:
+                        self._sleep(hold_ms / 1000.0)
+                    for k in mains:
+                        self.key_down(k)
+                        try:
+                            self._sleep(hold_ms / 1000.0)
+                            self.key_up(k)
+                        except BaseException:
+                            self._release_emergency()
+                            raise
+                        self._sleep(0.015)
+                except BaseException:
+                    self._release_emergency()
+                    raise
             finally:
                 for m in reversed(pressed):
                     if m in self.held_keys:
@@ -381,6 +406,11 @@ class InputController:
                     self._sleep(0.012)
                     self.key_up(name)
                     self._sleep(0.012)
+            except BaseException:
+                # FocusLost/Stop/any error mid-typing: release Shift + any held key now.
+                self._release_emergency()
+                shift_held_by_us = False
+                raise
             finally:
                 if shift_held_by_us and "shift" in self.held_keys:
                     try:
@@ -457,10 +487,25 @@ class InputController:
                 held = self._hold_mods(modifiers)
                 for n in range(max(1, int(count))):
                     self._post(OSEvent("mouse_down", x, y, button=button))
-                    self._sleep(delay_ms / 1000.0)
-                    self._post(OSEvent("mouse_up", x, y, button=button))
+                    self.held_button = button
+                    try:
+                        self._sleep(delay_ms / 1000.0)
+                        self._post(OSEvent("mouse_up", x, y, button=button))
+                        self.held_button = None
+                    except BaseException:
+                        # Never leave the physical button stuck down.
+                        if self.held_button == button:
+                            self.held_button = None
+                            try:
+                                self.backend.post(OSEvent("mouse_up", button=button))
+                            except Exception:
+                                pass
+                        raise
                     if n + 1 < count:
                         self._sleep(0.06)
+            except BaseException:
+                self._release_emergency()
+                raise
             finally:
                 self._release_mods(held)
 
@@ -502,6 +547,9 @@ class InputController:
                             self.backend.post(OSEvent("mouse_up", button=button))
                         except Exception:
                             pass
+            except BaseException:
+                self._release_emergency()
+                raise
             finally:
                 self._release_mods(held)
 

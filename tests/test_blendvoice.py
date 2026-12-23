@@ -1018,6 +1018,143 @@ def test_materials_workflow_no_maximize_area_route():
     assert "Back to Previous" in p  # if something is already maximized, restore first
 
 
+class _FakeBackend:
+    def __init__(self, fail=None):
+        self.events: list[tuple[str, str | None, str | None]] = []
+        self.fail = fail  # callable(kind, key, button) -> None or raises
+
+    def post(self, ev):
+        kind = getattr(ev, "kind", "")
+        key = getattr(ev, "key", None)
+        button = getattr(ev, "button", None) if str(kind).startswith("mouse") else None
+        if self.fail is not None:
+            self.fail(kind, key, button)
+        self.events.append((kind, key, button))
+
+    def kinds(self):
+        return [(k, key, b) for k, key, b in self.events]
+
+
+def test_input_click_tracks_and_releases_button_on_stop(monkeypatch):
+    from blendvoice import input_ctl as IC
+
+    b = _FakeBackend()
+    ic = IC.InputController(backend=b)
+    monkeypatch.setattr(ic, "_check", lambda: None)
+    seen_held: list[str | None] = []
+
+    def fake_sleep(sec):
+        seen_held.append(ic.held_button)
+
+    monkeypatch.setattr(ic, "_sleep", fake_sleep)
+    ic.click(10, 20)
+    # during the mouse-down hold the button is tracked, after the click it is clear
+    assert "left" in seen_held and ic.held_button is None
+    assert ("mouse_down", None, "left") in b.events and ("mouse_up", None, "left") in b.events
+    # Stop/FocusLost between down and up must still post a mouse_up immediately
+    b2 = _FakeBackend()
+    ic2 = IC.InputController(backend=b2)
+    monkeypatch.setattr(ic2, "_check", lambda: None)
+    calls = {"n": 0}
+
+    def sleep_stop(sec):
+        calls["n"] += 1
+        if ic2.held_button:
+            raise IC.StopRequested("stop requested")
+
+    monkeypatch.setattr(ic2, "_sleep", sleep_stop)
+    with pytest.raises(IC.StopRequested):
+        ic2.click(10, 20)
+    assert ic2.held_button is None and ic2.held_keys == []
+    assert ("mouse_down", None, "left") in b2.events
+    assert ("mouse_up", None, "left") in b2.events
+    assert b2.events[-1][0] == "mouse_up"  # released even though aborting
+
+
+def test_input_drag_and_type_hotkey_release_on_interrupt(monkeypatch):
+    from blendvoice import input_ctl as IC
+
+    # drag interrupted mid-move -> mouse_up + modifier key_up go out immediately
+    b = _FakeBackend()
+    ic = IC.InputController(backend=b)
+    monkeypatch.setattr(ic, "_check", lambda: None)
+    state = {"trips": 0}
+
+    def sleep_drag(sec):
+        if ic.held_button:
+            raise IC.FocusLost("focus lost mid-drag")
+
+    monkeypatch.setattr(ic, "_sleep", sleep_drag)
+    with pytest.raises(IC.FocusLost):
+        ic.drag(0, 0, 50, 50, modifiers=["shift"])
+    assert ic.held_button is None and ic.held_keys == []
+    kinds = [(k, key, b_) for k, key, b_ in b.events]
+    assert ("mouse_down", None, "left") in kinds and ("mouse_up", None, "left") in kinds
+    assert ("key_down", "shift", None) in kinds and ("key_up", "shift", None) in kinds
+    assert kinds[-1] == ("mouse_up", None, "left") or kinds[-1] == ("key_up", "shift", None)
+
+    # type_text interrupted while Shift + letter are held -> both released
+    b2 = _FakeBackend()
+    ic2 = IC.InputController(backend=b2)
+    monkeypatch.setattr(ic2, "_check", lambda: None)
+
+    def sleep_type(sec):
+        if "a" in ic2.held_keys:
+            raise IC.StopRequested("stop mid-type")
+
+    monkeypatch.setattr(ic2, "_sleep", sleep_type)
+    with pytest.raises(IC.StopRequested):
+        ic2.type_text("Ab")
+    assert ic2.held_keys == [] and ic2.held_button is None
+    keys_down = [k for kind, k, _ in b2.events if kind == "key_down"]
+    keys_up = [k for kind, k, _ in b2.events if kind == "key_up"]
+    assert "shift" in keys_down and "a" in keys_down
+    assert "shift" in keys_up and "a" in keys_up
+
+    # hotkey interrupted after pressing main key -> released immediately
+    b3 = _FakeBackend()
+    ic3 = IC.InputController(backend=b3)
+    monkeypatch.setattr(ic3, "_check", lambda: None)
+
+    def sleep_hot(sec):
+        if "c" in ic3.held_keys:
+            raise IC.FocusLost("focus lost mid-hotkey")
+
+    monkeypatch.setattr(ic3, "_sleep", sleep_hot)
+    with pytest.raises(IC.FocusLost):
+        ic3.hotkey(["control", "c"])
+    assert ic3.held_keys == []
+    ups = [k for kind, k, _ in b3.events if kind == "key_up"]
+    assert "control" in ups and "c" in ups
+
+
+def test_sequence_abort_mid_keys_releases_held_key(monkeypatch):
+    from blendvoice import agent as AM
+    from blendvoice import input_ctl as IC
+    from blendvoice.config import Config
+    from types import SimpleNamespace
+
+    b = _FakeBackend()
+
+    def fail_first_key(kind, key, button):
+        if kind == "key_down" and key == "b":
+            raise IC.FocusLost("focus lost during sequence")
+
+    b.fail = fail_first_key
+    ic = IC.InputController(backend=b)
+    monkeypatch.setattr(ic, "_check", lambda: None)
+    monkeypatch.setattr(ic, "_sleep", lambda sec: None)
+    ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"), controller=ic)
+    action = A.parse_actions('{"action":"sequence","keys":["a","b","c"]}').actions[0]
+    frame = SimpleNamespace(win=SimpleNamespace(hwnd=1))
+    with pytest.raises(IC.FocusLost):
+        ag._run_input(action, frame)
+    assert ic.held_keys == [] and ic.held_button is None
+    # 'a' was down then released before 'b' failed
+    assert ("key_down", "a", None) in b.events and ("key_up", "a", None) in b.events
+    assert ("key_down", "c", None) not in b.events
+
+
 def test_properties_click_twice_without_fact_change_explains_tab(monkeypatch):
     from blendvoice import agent as AM
     from blendvoice.config import Config
