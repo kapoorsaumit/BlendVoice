@@ -145,8 +145,10 @@ class VisionAdapter:
         log = get_logger()
         log.debug("model request start model=%s messages=%d max_tokens=%d", self.model, len(messages), max_tokens)
         timeout = httpx.Timeout(connect=10.0, read=self.timeout_s, write=30.0, pool=10.0)
-        client = httpx.AsyncClient(timeout=timeout)
-        self._client = client
+        client = self._client
+        if client is None or getattr(client, "is_closed", False):
+            client = httpx.AsyncClient(timeout=timeout)
+            self._client = client
         try:
             async with client.stream("POST", self.endpoint(), headers=self.headers(), json=payload) as resp:
                 stats.headers_at = time.monotonic()
@@ -207,8 +209,9 @@ class VisionAdapter:
         except httpx.HTTPError as exc:
             raise ModelError(f"Network error talking to the model: {_sanitize(str(exc), self._key)}", retryable=True) from None
         finally:
-            self._client = None
-            await client.aclose()
+            # Keep the one AsyncClient open for the next turn (connection reuse);
+            # aclose() closes it at the end of the run.
+            pass
 
     async def aclose(self) -> None:
         if self._client is not None:

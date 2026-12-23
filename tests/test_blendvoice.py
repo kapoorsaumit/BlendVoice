@@ -2197,6 +2197,145 @@ def test_blender_discovery_uses_parsed_version_and_warns_non_279(tmp_path, monke
     assert W.discover_blender() == str(p_low_path)
 
 
+def test_recorder_stop_does_not_hold_lock_while_stopping_stream(monkeypatch):
+    import sys, types
+    import numpy as np
+    from blendvoice import voice as V
+
+    rec = V.Recorder()
+    lock_free = []
+
+    class FakeStream:
+        def __init__(self, cb):
+            self.cb = cb
+
+        def start(self):
+            self.cb(np.ones((4, 1), dtype=np.float32), 4, None, None)
+
+        def stop(self):
+            got = rec._lock.acquire(timeout=0.2)
+            lock_free.append(got)
+            if got:
+                rec._lock.release()
+
+        def close(self):
+            pass
+
+    fake = types.ModuleType("sounddevice")
+    fake.InputStream = lambda **kw: FakeStream(kw["callback"])
+    monkeypatch.setitem(sys.modules, "sounddevice", fake)
+    assert rec.start() and rec.recording
+    audio = rec.stop()
+    assert lock_free == [True]  # audio callback could take the lock while stopping
+    assert not rec.recording and len(audio) == 4 and audio.dtype == np.float32
+
+
+def test_speaker_uses_one_com_initialised_thread_and_stops_when_user_talks(monkeypatch):
+    import sys, types, threading, time
+    from blendvoice import voice as V
+
+    calls = []
+    init_threads, uninit_threads = [], []
+
+    class FakeVoice:
+        def Speak(self, text, flags):
+            calls.append((threading.get_ident(), text, flags))
+
+    client = types.SimpleNamespace(Dispatch=lambda name: FakeVoice())
+    pkg = types.ModuleType("win32com")
+    pkg.client = client
+    pkg.__path__ = []
+    pycom = types.ModuleType("pythoncom")
+    pycom.CoInitialize = lambda: init_threads.append(threading.get_ident())
+    pycom.CoUninitialize = lambda: uninit_threads.append(threading.get_ident())
+    monkeypatch.setitem(sys.modules, "pythoncom", pycom)
+    monkeypatch.setitem(sys.modules, "win32com", pkg)
+    monkeypatch.setitem(sys.modules, "win32com.client", client)
+
+    sp = V.Speaker(enabled=True)
+    assert sp.available
+    sp.speak("one")
+    sp.speak("two")
+    deadline = time.time() + 2.0
+    while len([c for c in calls if c[1] in ("one", "two")]) < 2 and time.time() < deadline:
+        time.sleep(0.01)
+    spoken = [c for c in calls if c[1] in ("one", "two")]
+    assert [c[1] for c in spoken] == ["one", "two"]
+    assert len(init_threads) == 1 and sp.threads_started == 1
+    assert all(c[0] == init_threads[0] for c in calls)  # one speech thread, SAPI on same thread
+    sp.stop_speaking()  # user starts talking
+    deadline = time.time() + 2.0
+    while not any(c[1] == "" and c[2] == 3 for c in calls) and time.time() < deadline:
+        time.sleep(0.01)
+    assert any(c[1] == "" and c[2] == 3 for c in calls) and sp.threads_started == 1
+
+
+def test_adapter_reuses_one_http_client_and_stable_prompt_is_first(monkeypatch):
+    import asyncio
+    from blendvoice import model_adapter as MA
+    from blendvoice import prompt as P
+    from blendvoice import skills as SK
+    from blendvoice import agent as AM
+    from blendvoice.config import Config
+
+    created = []
+
+    class FakeResp:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def aiter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"ok"}}]}'
+            yield "data: [DONE]"
+
+    class FakeClient:
+        def __init__(self, timeout=None):
+            self.timeout = timeout
+            self.is_closed = False
+            self.closed = False
+            created.append(self)
+
+        def stream(self, method, url, headers=None, json=None):
+            self.payload = json
+            return FakeResp()
+
+        async def aclose(self):
+            self.closed = True
+            self.is_closed = True
+
+    monkeypatch.setattr(MA.httpx, "AsyncClient", FakeClient)
+    ad = MA.VisionAdapter("m", "k", "https://host")
+
+    async def go():
+        out = []
+        async for t in ad.stream([{"role": "user", "content": "x"}]):
+            out.append(t)
+        async for t in ad.stream([{"role": "user", "content": "y"}]):
+            out.append(t)
+        return out
+
+    assert asyncio.run(go()) == ["ok", "ok"]
+    assert len(created) == 1  # same AsyncClient reused across turns
+    asyncio.run(ad.aclose())
+    assert created[0].closed
+
+    skills = SK.load_skills()
+    s1 = P.build_system_prompt(skills[:1], skills)
+    s2 = P.build_system_prompt(skills[-1:], skills)
+    assert s1.startswith(P.BASE_PROMPT) and s2.startswith(P.BASE_PROMPT)
+    ag = AM.Agent(Config(), adapter=ad)
+    ag.history = [{"role": "user", "text": "task", "jpeg": None}]
+    msgs = ag._build_messages(s1)
+    assert msgs[0]["role"] == "system" and msgs[0]["content"].startswith(P.BASE_PROMPT)
+    payload = ad.payload(msgs, 50)
+    assert payload["messages"][0]["role"] == "system" and payload["messages"][0]["content"].startswith(P.BASE_PROMPT)
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config

@@ -627,6 +627,10 @@ class BlendVoiceUI:
     def _start_listening(self, owner: str) -> None:
         if self.listen_owner is not None:
             return
+        try:
+            self.speaker.stop_speaking()
+        except Exception:
+            pass
         self._clear_placeholder()
         if not self.recorder.start():
             self.detail_var.set(self.recorder.error or "Microphone unavailable.")
