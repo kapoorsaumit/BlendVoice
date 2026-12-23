@@ -140,6 +140,17 @@ def summarize(status: dict[str, Any] | None, note: str = "") -> str:
             "EDITORS (0-1000 rect x1,y1,x2,y2): "
             + "; ".join(f"{a['type']}={','.join(str(v) for v in a['rect'])}" for a in areas)
         )
+        # The fixed coordinates in the skills assume the normal 5-editor layout.
+        types = {a["type"] for a in areas}
+        expected = {"VIEW_3D", "PROPERTIES", "OUTLINER", "TIMELINE"}
+        if not expected.issubset(types):
+            lines.append(
+                "LAYOUT WARNING: an editor is maximized or hidden (editors now: "
+                + ", ".join(sorted(types))
+                + "). All fixed grid coordinates in the skills are for the NORMAL layout. "
+                "Restore it first: pointer over the big editor -> key space -> type 'Maximize Area' -> key return "
+                "(or click the 'Back to Previous' button at the top-left), then look."
+            )
     v = status.get("view3d")
     if v:
         lines.append(f"VIEW3D: shading={v.get('shading')}; perspective={v.get('perspective')}; distance={v.get('distance')}")

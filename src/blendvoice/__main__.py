@@ -232,8 +232,49 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--stt-model", default=None, help="faster-whisper model name (default base.en)")
     p.add_argument("--ptt-key", default=None, help="push-to-talk key or combo (default Alt+Space; e.g. F8, ctrl+space)")
     p.add_argument("--no-helper", action="store_true", help="do not load the read-only helper when launching Blender")
+    p.add_argument("--bridge", action="store_true", help="headless: run only the localhost bridge (127.0.0.1:8765) for the web input bar, no Tk overlay")
     p.add_argument("--version", action="version", version=f"BlendVoice {__version__}")
     return p
+
+
+def run_bridge(config: Config) -> int:
+    """Headless host for the web input bar: starts the localhost bridge (and the
+    agent behind it) without the Tk overlay. The browser (web/) POSTs finished
+    transcripts to http://127.0.0.1:8765/task."""
+    import time
+
+    from .agent import Agent, Callbacks
+    from .bridge import Bridge
+    from .logs import log_file, get_logger
+
+    class CB(Callbacks):
+        def on_transcript(self, role: str, text: str) -> None:
+            print(f"[{role}] {text}", flush=True)
+
+        def on_state(self, state: str, detail: str = "") -> None:
+            if detail:
+                print(f"[{state}] {detail}", flush=True)
+
+    agent = Agent(config, CB())
+    bridge = Bridge(agent)
+    if not bridge.start():
+        print(f"Could not start the web bridge: {bridge.error or 'disabled by BLENDVOICE_BRIDGE'}", file=sys.stderr)
+        return 1
+    print(f"BlendVoice web bridge: http://{bridge.host}:{bridge.port}  (POST /task {{\"text\": ...}}; open the input bar at http://localhost:5173)", flush=True)
+    print(f"model: {config.model} | resolved: {getattr(agent, 'adapter', None) and 'on first task'} | log: {log_file(config)} | Ctrl+C to stop", flush=True)
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        bridge.stop()
+        agent.stop("bridge stopped")
+        try:
+            get_logger().info("bridge host stopped")
+        except Exception:
+            pass
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -248,6 +289,8 @@ def main(argv: list[str] | None = None) -> int:
         pass
     if args.check:
         return run_check(config)
+    if args.bridge:
+        return run_bridge(config)
     if args.text:
         return run_console(config, args.text, console=args.console, speak=args.speak, record=args.record)
     try:

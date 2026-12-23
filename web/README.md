@@ -26,6 +26,15 @@ npm run dev      # http://localhost:5173
 npm run build    # type-check (tsc --noEmit) + production build
 ```
 
+One command for the whole input bar (also starts the agent bridge):
+
+```powershell
+.\web\start-web.ps1   # runs `python -m blendvoice --bridge` (127.0.0.1:8765) + Vite + opens the browser
+```
+
+`python -m blendvoice --bridge` alone runs the agent headless with only the
+localhost bridge (no Tk overlay) – use it with `npm run dev` in another terminal.
+
 The input bar posts each `onTranscript` result to the local BlendVoice bridge
 that `start.ps1` opens automatically:
 

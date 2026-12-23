@@ -110,6 +110,14 @@ _Labels: **real Blender** = real input into Blender 2.79 + helper facts;
    within 0.3 s are required). Verified with the real hooks: physical
    Alt+Space → 0 takeovers, tiny move ignored, real movement → takeover.
    Voice lines no longer appear twice ("You (voice): …" + "You: …").
+10. **Maximized editor layout broke the fixed Material coordinates**: with the
+   Properties editor full-width ("Back to Previous" visible), the Diffuse/Hex
+   coordinates (900,772 / 896,620 / 881,674) miss, the model clicked a dead
+   spot 3× and the no-change guard stopped the run ("Open blender and make a
+   breakfast"). Fixed: the helper now prints `LAYOUT WARNING: an editor is
+   maximized or hidden … restore it first (space → 'Maximize Area' / 'Back to
+   Previous')` whenever the normal 5-editor layout is not intact, and the
+   prompt says every fixed coordinate is valid only in the normal layout.
 
 ## 4. Safety, privacy, spending
 

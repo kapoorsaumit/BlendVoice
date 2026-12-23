@@ -461,6 +461,13 @@ speech-to-text fully local.
 cd web && npm install && npm run dev    # http://localhost:5173
 ```
 
+Or one command (starts the headless bridge `python -m blendvoice --bridge` on
+`127.0.0.1:8765`, the Vite dev server, and opens the browser):
+
+```powershell
+.\web\start-web.ps1
+```
+
 See [`web/README.md`](web/README.md) for the folder layout, props, why
 `components/ui` matters to the shadcn CLI, and fresh-project setup steps.
 

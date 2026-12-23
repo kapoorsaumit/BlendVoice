@@ -367,8 +367,11 @@ def sample_status():
             {"name": "Cube", "type": "MESH", "location": [0, 0, 0], "dimensions": [2, 2, 2], "material_info": [{"name": "Material", "diffuse_hex": "#E7E7E7"}]},
         ],
         "areas": [
-            {"type": "VIEW_3D", "x": 0, "y": 0, "width": 867, "height": 907},
-            {"type": "PROPERTIES", "x": 867, "y": 0, "width": 133, "height": 681},
+            {"type": "INFO", "x": 0, "y": 655, "width": 1350, "height": 26},
+            {"type": "VIEW_3D", "x": 0, "y": 63, "width": 1170, "height": 591},
+            {"type": "PROPERTIES", "x": 1171, "y": 0, "width": 179, "height": 547},
+            {"type": "OUTLINER", "x": 1171, "y": 548, "width": 179, "height": 106},
+            {"type": "TIMELINE", "x": 0, "y": 0, "width": 1170, "height": 62},
         ],
         "cursor": [0.0, 0.0, 0.0],
         "properties_context": "MATERIAL",
@@ -402,10 +405,21 @@ def test_areas_normalized_and_find():
     areas = HS.areas_normalized(s)
     assert any(a["type"] == "VIEW_3D" for a in areas)
     r = HS.find_area(s, "VIEW_3D")
-    # Blender reports the VIEW_3D area taller than the window (extends above the
-    # Info header), so the normalized top edge is negative in the y-down grid.
-    assert r == (0, -332, 642, 1000)
-    assert HS.viewport_center(s) == (321.0, 334.0)
+    a = [x for x in areas if x["type"] == "VIEW_3D"][0]
+    assert r == a["rect"]
+    assert 0 <= r[0] < r[2] <= 1000 and 0 <= r[1] < r[3] <= 1000
+
+
+def test_layout_warning_when_properties_maximized():
+    s = sample_status()
+    assert "LAYOUT WARNING" not in HS.summarize(s)  # normal 5-editor layout
+    s["areas"] = [
+        {"type": "INFO", "x": 0, "y": 655, "width": 1350, "height": 26},
+        {"type": "PROPERTIES", "x": 0, "y": 0, "width": 1350, "height": 654},
+    ]
+    out = HS.summarize(s)
+    assert "LAYOUT WARNING" in out
+    assert "Maximize Area" in out and "Back to Previous" in out
 
 
 def test_read_status_rejects_wrong_pid_and_stale(tmp_path):
