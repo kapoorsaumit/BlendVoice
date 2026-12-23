@@ -258,7 +258,10 @@ def test_delete_all_confirmed():
     d = S.check_key("x", ctx(helper={"mode": "OBJECT", "object_counts": {"MESH": 1}, "selected_count": 1}))
     assert d.needs_confirmation
     d = S.check_key("x", ctx(helper={"mode": "OBJECT", "object_counts": {"MESH": 2}, "selected_count": 1}))
-    assert d.allowed  # not everything selected
+    assert d.needs_confirmation  # helper cannot name the selected object -> ask (2.1)
+    own = {"mode": "OBJECT", "object_counts": {"MESH": 2}, "selected_objects": [{"name": "Star"}]}
+    d = S.check_key("x", ctx(helper=own, session_created=frozenset({"Star"})))
+    assert d.allowed  # only a session-created object is selected
 
 
 def test_delete_helper_unavailable_confirms():
@@ -282,7 +285,9 @@ def test_check_batch_stops_at_first_risky():
 
 
 def test_sequence_scan_finds_risky_key():
-    acts = A.parse_actions('{"action":"sequence","keys":["g","x"]}').actions
+    # G X is an axis lock, not a delete; A X with unknown selection is risky
+    assert S.check_action(A.parse_actions('{"action":"sequence","keys":["g","x"]}').actions[0], ctx(helper={"mode": "OBJECT"})).allowed
+    acts = A.parse_actions('{"action":"sequence","keys":["a","x"]}').actions
     ds = S.check_batch(acts, ctx(helper={"mode": "OBJECT"}))  # helper cannot confirm selection -> confirm
     assert ds[0][1].needs_confirmation
 
@@ -1424,6 +1429,93 @@ def test_done_goal_checks_reject_flat_star_duplicates_and_missing_gold():
     assert any("touch" in i or "separated" in i for i in issues)
     # helper unavailable -> no rejection (screenshot verification still applies)
     assert DC.verify_done_goal("Draw a 3D star", "done", None, baseline) == []
+
+
+def test_safety_delete_gate_covers_routes_created_and_axis():
+    from blendvoice import safety as S
+    from blendvoice import actions as A
+
+    base = sample_status()
+    ctx_foreign = S.GateContext(helper=base, session_created=frozenset({"Star"}))
+    # X / Delete / typed search on the default Cube ask first
+    assert S.check_key("x", ctx_foreign).needs_confirmation
+    assert S.check_key("forwarddelete", ctx_foreign).needs_confirmation
+    assert S.check_type("Delete", ctx_foreign).needs_confirmation
+    assert S.check_type("delete all", ctx_foreign).needs_confirmation
+    # objects created this session may be deleted without asking
+    base_star = sample_status()
+    base_star["selected_objects"] = [{"name": "Star", "type": "MESH"}]
+    base_star["active_object"] = {"name": "Star", "type": "MESH"}
+    ctx_own = S.GateContext(helper=base_star, session_created=frozenset({"Star"}))
+    assert S.check_key("x", ctx_own).allowed
+    assert S.check_key("forwarddelete", ctx_own).allowed
+    assert S.check_type("Delete", ctx_own).allowed
+    # helper missing or stale: ANY delete asks
+    for h, stale in ((None, False), (base_star, True)):
+        c = S.GateContext(helper=h, helper_stale=stale, session_created=frozenset({"Star"}))
+        assert S.check_key("x", c).needs_confirmation
+        assert S.check_key("forwarddelete", c).needs_confirmation
+        assert S.check_type("Delete", c).needs_confirmation
+        assert S.check_type("delete", c).needs_confirmation
+    # Edit Mode: deleting geometry of the default Cube asks; a session-created mesh is allowed
+    edit_base = sample_status()
+    edit_base["mode"] = "EDIT_MESH"
+    edit_base["active_object"] = {"name": "Cube", "type": "MESH"}
+    assert S.check_key("x", S.GateContext(helper=edit_base, session_created=frozenset({"Star"}))).needs_confirmation
+    assert S.check_key("forwarddelete", S.GateContext(helper=edit_base, session_created=frozenset({"Star"}))).needs_confirmation
+    edit_star = dict(edit_base, active_object={"name": "Star", "type": "MESH"})
+    assert S.check_key("x", S.GateContext(helper=edit_star, session_created=frozenset({"Star"}))).allowed
+    # X as an axis in S X 2 (and S then X) is NOT a delete warning
+    seq = A.parse_actions('{"action":"sequence","keys":["s","x","2","return"]}').actions[0]
+    assert S.check_action(seq, ctx_foreign).allowed
+    assert S.check_key("x", S.GateContext(helper=base, session_created=frozenset({"Star"}), axis_constraint=True)).allowed
+    # menu/operator-search New/Open/Quit/Save As and Save As hotkey ask
+    for text in ("New", "Open", "Quit", "Save As"):
+        assert S.check_type(text, ctx_foreign).needs_confirmation, text
+    assert S.check_hotkey(["control", "shift", "s"], ctx_foreign).needs_confirmation
+    assert S.check_hotkey(["control", "q"], ctx_foreign).needs_confirmation
+    # prompt tells the model to keep existing objects and place new ones clear
+    low = PR.BASE_PROMPT.lower()
+    assert "keep existing objects" in low and "place new ones clear" in low
+
+
+def test_sequence_checks_each_key_with_fresh_facts_and_stops_on_deny(monkeypatch):
+    from blendvoice import agent as AM
+    from blendvoice import input_ctl as IC
+    from blendvoice.config import Config
+    from blendvoice import actions as A
+    from types import SimpleNamespace
+
+    def st(selected):
+        s = sample_status()
+        s["selected_objects"] = [{"name": n, "type": "MESH"} for n in selected]
+        return s
+
+    statuses = iter([st(["Star"]), st(["Star", "Cube", "Circle"])])
+    confirms = []
+
+    class CB(AM.Callbacks):
+        def confirm(self, question: str) -> bool:
+            confirms.append(question)
+            return False
+
+    b = _FakeBackend()
+    ic = IC.InputController(backend=b)
+    monkeypatch.setattr(ic, "_check", lambda: None)
+    monkeypatch.setattr(ic, "_sleep", lambda s: None)
+    ag = AM.Agent(Config(), CB(), adapter=MA.VisionAdapter("m", "k", "https://x"), controller=ic)
+    ag._baseline_names = {"Cube", "Circle"}
+    ag._session_created = {"Star"}
+    monkeypatch.setattr(ag, "_fresh_status", lambda wait=0.3: next(statuses))
+    action = A.parse_actions('{"action":"sequence","keys":["a","x","return"]}').actions[0]
+    frame = SimpleNamespace(win=SimpleNamespace(hwnd=1))
+    with pytest.raises(AM.SafetyAbort):
+        ag._run_input(action, frame)
+    # 'a' ran, then fresh facts showed all 3 selected including foreign Cube/Circle -> asked and stopped
+    assert len(confirms) == 1 and "Cube" in confirms[0]
+    keys = [(e[0], e[1]) for e in b.events if e[0] in ("key_down", "key_up")]
+    assert ("key_down", "a") in keys
+    assert ("key_down", "x") not in keys and ("key_down", "return") not in keys
 
 
 def test_prompt_is_compact_and_screen_first(monkeypatch):

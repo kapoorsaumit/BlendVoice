@@ -195,6 +195,10 @@ class CorrectionRequested(Exception):
     """A user correction arrived; stop at a safe point and re-plan."""
 
 
+class SafetyAbort(Exception):
+    """Mid-sequence safety gate refused/denied an action; remaining keys stop."""
+
+
 class RunStopped(Exception):
     def __init__(self, state: str, detail: str):
         super().__init__(detail)
@@ -360,6 +364,9 @@ class Agent:
         self._resume_by_user = False
         self._resume_note = ""
         self._baseline_objects: dict | None = None
+        self._baseline_names: set[str] | None = None
+        self._session_created: set[str] = set()
+        self._axis_pending = False
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -484,6 +491,9 @@ class Agent:
         self._resume_by_user = False
         self._resume_note = ""
         self._baseline_objects = None
+        self._baseline_names = None
+        self._session_created = set()
+        self._axis_pending = False
 
     def _queue_user(self, text: str) -> None:
         with self._lock:
@@ -1056,6 +1066,8 @@ class Agent:
                         status = self._fresh_status(0.5)
                         if self._baseline_objects is None and status:
                             self._baseline_objects = snapshot_objects(status)
+                            self._baseline_names = set(self._baseline_objects)
+                            self._session_created = set()
                         helper_txt = summarize(status)
                         obs = observation_text(
                             task=self.task,
@@ -1117,6 +1129,8 @@ class Agent:
                         status = self._fresh_status(0.6)
                         if self._baseline_objects is None and status:
                             self._baseline_objects = snapshot_objects(status)
+                            self._baseline_names = set(self._baseline_objects)
+                            self._session_created = set()
                         helper_txt = summarize(status)
                         obs = observation_text(
                             task=self.task,
@@ -1498,6 +1512,99 @@ class Agent:
         self._event("needs_focus_resolved")
         self._suppress_takeover(1.2)
 
+    def _gate_context(self, status: dict | None, axis_constraint: bool = False) -> GateContext:
+        stale = False
+        if status is None or status.get("source") != "blendvoice_helper":
+            stale = True
+        else:
+            try:
+                stale = (time.time() - float(status.get("timestamp", 0))) > 0.45
+            except Exception:
+                stale = True
+        return GateContext(
+            helper=status,
+            blender_running=True,
+            helper_stale=stale,
+            session_created=frozenset(self._session_created),
+            axis_constraint=bool(axis_constraint),
+        )
+
+    def _track_session_objects(self, status: dict | None) -> None:
+        """Track objects that appeared after the session baseline: deletes of
+        anything else need confirmation (2.1)."""
+        if not isinstance(status, dict):
+            return
+        names = [str(o.get("name")) for o in (status.get("scene_objects") or []) if isinstance(o, dict) and o.get("name")]
+        if not names:
+            return
+        if self._baseline_names is None:
+            self._baseline_names = set(names)
+        scene = set(names)
+        base = set(self._baseline_names or ())
+        created = {n for n in scene if n not in base}
+        self._session_created = created | {n for n in self._session_created if n in scene and n not in base}
+
+    def _refresh_session_created(self) -> None:
+        try:
+            st = self._fresh_status(0.35)
+        except StopRequested:
+            raise
+        except Exception:
+            st = None
+        self._track_session_objects(st)
+
+    def _update_axis_pending(self, action: Action) -> None:
+        if action.name == "key":
+            k = str(action.args.get("key", "")).lower()
+            if k in ("s", "g", "r"):
+                self._axis_pending = True
+            elif k in ("x", "y", "z", "escape", "return"):
+                self._axis_pending = False
+        elif action.name == "sequence":
+            pass  # _run_input tracks the axis state inside the sequence
+        elif action.name in ("click", "double_click", "right_click", "drag", "move", "scroll", "type", "hotkey", "wait_until_changed"):
+            self._axis_pending = False
+
+    def _safety_confirm(self, decision, action: Action) -> None:
+        if decision.blocked:
+            raise SafetyAbort(f"BLOCKED by the safety gate: {decision.reason} No input was sent.")
+        if not decision.needs_confirmation:
+            return
+        self._set_state("awaiting_confirm", decision.question or decision.reason)
+        self._event("confirm_request", reason=decision.reason, question=decision.question)
+        try:
+            ok = bool(self.cb.confirm(decision.question or f"{decision.reason} Continue?"))
+        finally:
+            if not self._stop_event.is_set() and self.state == "awaiting_confirm":
+                self._set_state("running", "Resumed after confirmation.")
+        self._event("confirm_result", ok=ok)
+        if self._stop_event.is_set():
+            raise StopRequested(self._stop_reason or "stop requested")
+        if self._correction_event.is_set() and self._pending_user:
+            raise CorrectionRequested()
+        if not ok:
+            raise SafetyAbort(
+                f"USER DENIED the confirmation ({decision.reason}). The action was NOT executed. Do not retry it; choose another approach or ask the user."
+            )
+        self._suppress_takeover(0.8)
+        if not focus_window(self.hwnd):
+            raise SafetyAbort("Could not bring Blender back to the foreground after confirmation; the action was NOT executed.")
+        time.sleep(0.15)
+        status2 = self._fresh_status(0.4)
+        self._track_session_objects(status2)
+        d2 = check_action(action, self._gate_context(status2))
+        if d2.kind != "allow":
+            raise SafetyAbort(f"After confirmation the situation changed ({d2.reason}); the action was NOT executed.")
+        self._batch_feedback.append(f"User CONFIRMED: {decision.reason}")
+
+    def _pre_input_safety(self, action: Action, axis_constraint: bool = False) -> None:
+        """Safety check with fresh helper facts right before a sequence key."""
+        status = self._fresh_status(0.3)
+        self._track_session_objects(status)
+        decision = check_action(action, self._gate_context(status, axis_constraint=axis_constraint))
+        if not decision.allowed:
+            self._safety_confirm(decision, action)
+
     def _properties_click_feedback(self, x: float, y: float, before: dict | None, after: dict | None) -> str:
         """A click inside Properties that is repeated at the same spot without
         changing the helper's PROPERTIES TAB fact gets an explicit correction:
@@ -1650,7 +1757,11 @@ class Agent:
 
             # ---- safety gate with fresh helper facts
             status = self._fresh_status(0.4)
-            ctx = GateContext(helper=status, blender_running=True)
+            self._track_session_objects(status)
+            axis_constraint = bool(
+                name == "key" and str(action.args.get("key", "")).lower() in ("x", "y", "z") and self._axis_pending
+            )
+            ctx = self._gate_context(status, axis_constraint=axis_constraint)
             decision = check_action(action, ctx)
             if decision.blocked:
                 note = self._failure.record("blocked:" + action.brief()[:70], f"BLOCKED by the safety gate: {decision.reason} No input was sent.")
@@ -1685,7 +1796,8 @@ class Agent:
                     break
                 time.sleep(0.15)
                 status2 = self._fresh_status(0.4)
-                d2 = check_action(action, GateContext(helper=status2, blender_running=True))
+                self._track_session_objects(status2)
+                d2 = check_action(action, self._gate_context(status2, axis_constraint=axis_constraint))
                 if d2.kind != "allow":
                     self._batch_feedback.append(f"After confirmation the situation changed ({d2.reason}); the action was NOT executed.")
                     break
@@ -1701,6 +1813,10 @@ class Agent:
             self._note_change_candidate(action)
             try:
                 msg = self._run_input(action, frame)
+            except SafetyAbort as exc:
+                self._batch_feedback.append(str(exc))
+                self._event("safety_abort", message=str(exc))
+                break
             except FocusLost as exc:
                 note = self._failure.record(
                     "focus:" + action.brief()[:60],
@@ -1720,6 +1836,8 @@ class Agent:
                 if note.level >= 2:
                     self._issue = f"Input failed for {action.brief()}: {exc}. Nothing was sent."
                 break
+            self._update_axis_pending(action)
+            self._refresh_session_created()
             if self._current_action_changes and name not in ("move", "wait_until_changed"):
                 # The last change is now the assistant's (undo becomes allowed
                 # until the user takes over again).
@@ -1861,17 +1979,28 @@ class Agent:
             c.type_text(a["text"])
             return ""
         if name == "sequence":
+            axis_pending = bool(self._axis_pending)
             for i, sub in enumerate(flatten_sequence(action)):
                 self._raise_if_control()
                 if self._pause_flag.is_set():
                     if self._pause_gate():
                         return "Paused mid-sequence and the screen changed on resume: the rest of the sequence was NOT executed."
-                if sub.name == "hotkey":
-                    c.hotkey(sub.args["keys"], hold_ms=sub.args.get("hold_ms", 35))
-                else:
+                if sub.name == "key":
+                    k = str(sub.args.get("key", "")).lower()
+                    is_axis = bool(axis_pending and k in ("x", "y", "z"))
+                    self._pre_input_safety(sub, axis_constraint=is_axis)
+                    if k in ("s", "g", "r"):
+                        axis_pending = True
+                    elif k in ("x", "y", "z", "escape", "return"):
+                        axis_pending = False
                     c.key(sub.args["key"], hold_ms=sub.args.get("hold_ms", 30))
+                else:
+                    axis_pending = False
+                    self._pre_input_safety(sub)
+                    c.hotkey(sub.args["keys"], hold_ms=sub.args.get("hold_ms", 35))
                 if i + 1 < len(a["keys"]):
                     self._try_sleep(0.035)
+            self._axis_pending = bool(axis_pending)
             return f"sequence of {len(a['keys'])} keys sent."
         if name == "wait_until_changed":
             return self._wait_until_changed(frame, int(a.get("timeout_ms", 5000)), int(a.get("settle_ms", 220)))
