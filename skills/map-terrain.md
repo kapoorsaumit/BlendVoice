@@ -6,7 +6,7 @@ when: map, terrain, island, landscape, relief, mountain, mountains, river, lake,
 
 # 3D map / terrain recipe (Blender 2.79)
 
-Use **Top view** while laying out (operator search "View Top") and a 3/4 orbit
+Use **Top view** while laying out (`key numpad7` with the pointer over the viewport; operator search "View Top" does NOT exist in 2.79) and a 3/4 orbit
 (see navigation-views) for the final check. All numbers are typed.
 
 IMPORTANT selection rule in 2.79: `tab` into Edit Mode ALREADY selects every
@@ -63,7 +63,7 @@ mountain floats or sinks, G Z by the difference.
    texture was not generated correctly: undo the modifier steps and use A.
 
 ## Final check
-Top view for layout, then "View Front" + "Orbit Left" ×2 + "Orbit Up" and
+Top view for layout (`key numpad7`), then Front (`key numpad1`) + `key numpad4` ×2 + `key numpad8` and
 `look`: water below, land raised, mountains above land, river/road on top.
 Colours need Rendered shading (`hotkey ["shift","z"]`, see materials skill). Save with
 Ctrl+S and report the path.

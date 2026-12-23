@@ -15,7 +15,21 @@ from .windows import find_blender_window, is_blender_foreground
 
 if sys.platform == "win32":
     from freefall.act.events import OSEvent
-    from freefall.act.windows import WindowsBackend
+    from freefall.act.windows import VK_NAMES, WindowsBackend
+
+    # Blender 2.79's operator search has NO standard-view commands ("View Front",
+    # "View Top", ... return an EMPTY list - measured live), while the Numpad
+    # keys switch views directly: Numpad1=Front, Numpad3=Right, Numpad7=Top,
+    # Numpad5=perspective/ortho, Numpad . = frame selected, Numpad0=camera view.
+    # Register the numpad VKs additively in Freefall's Windows key table so they
+    # go through the same SendInput + OUR_TAG + foreground-lock path as every
+    # other key.
+    for _i in range(10):
+        VK_NAMES.setdefault(f"numpad{_i}", 0x60 + _i)
+    VK_NAMES.setdefault("numpadperiod", 0x6E)
+    VK_NAMES.setdefault("numpadmultiply", 0x6A)
+    VK_NAMES.setdefault("numpadadd", 0x6B)
+    VK_NAMES.setdefault("numpadsubtract", 0x6D)
 
 
 class InputBlocked(RuntimeError):
@@ -47,6 +61,16 @@ ALIASES = {
     "pgdn": "pagedown",
     "ins": "help",
     "spacebar": "space",
+    "numpad.": "numpadperiod",
+    "numpad_dot": "numpadperiod",
+    "numpad_del": "numpadperiod",
+    "numpad_enter": "return",
+    "kp1": "numpad1",
+    "kp3": "numpad3",
+    "kp5": "numpad5",
+    "kp7": "numpad7",
+    "kp0": "numpad0",
+    "kp.": "numpadperiod",
 }
 MODIFIER_KEYS = {"control", "shift", "option", "cmd", "rightcontrol", "rightshift", "rightoption", "rightcmd"}
 # Keys accepted by Freefall's Windows backend. Normalized before lookup.
@@ -55,6 +79,7 @@ VALID_KEYS |= {
     "return", "tab", "space", "delete", "escape", "forwarddelete", "home", "end", "pageup", "pagedown",
     "left", "up", "right", "down", "help", "capslock", *(f"f{i}" for i in range(1, 13)),
     "cmd", "shift", "option", "control", "rightcmd", "rightshift", "rightoption", "rightcontrol",
+    *(f"numpad{i}" for i in range(10)), "numpadperiod", "numpadmultiply", "numpadadd", "numpadsubtract",
 }
 
 

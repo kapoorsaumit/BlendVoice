@@ -747,6 +747,24 @@ def test_waiting_input_new_command_starts_fresh_task():
     assert any(c[0] == "queue" for c in calls) and not any(c[0] == "start" for c in calls)
 
 
+def test_numpad_keys_accepted_and_registered(monkeypatch):
+    from blendvoice.input_ctl import normalize_key, VALID_KEYS
+    from blendvoice import actions as A
+
+    for name in ("numpad1", "numpad3", "numpad7", "numpad5", "numpad0", "numpadperiod", "numpad."):
+        assert normalize_key(name) in VALID_KEYS
+    assert normalize_key("numpad.") == "numpadperiod"
+    assert normalize_key("kp1") == "numpad1"
+    batch = A.parse_actions('{"action":"key","key":"numpad7"}\n{"action":"sequence","keys":["numpad1"]}')
+    assert batch.actions[0].args["key"] == "numpad7" and batch.actions[1].args["keys"][0]["key"] == "numpad1"
+    import sys
+
+    if sys.platform == "win32":
+        from freefall.act.windows import VK_NAMES
+
+        assert VK_NAMES["numpad1"] == 0x61 and VK_NAMES["numpad7"] == 0x67 and VK_NAMES["numpadperiod"] == 0x6E
+
+
 def test_parse_shorthand_single_key_objects():
     batch = A.parse_actions('{"look": {}}\n{"click": {"x": 10, "y": 20}}\n{"key": "escape"}')
     assert [a.name for a in batch.actions] == ["look", "click", "key"]

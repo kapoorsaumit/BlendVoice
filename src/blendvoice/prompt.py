@@ -24,7 +24,8 @@ Keys: letters, digits, ".", "-", "space", "return", "escape", "tab", "delete" (B
 End every batch with look, say+look, ask or done.
 
 ## Driving Blender 2.79
-1. Operator search is SPACE over the 3D viewport: space -> type e.g. "Add Circle", "Add Cube", "Frame Selected", "View Front", "Checker Deselect", "Remove Doubles", "Deselect All", "Maximize Area" -> return. F3 does nothing.
+1. Operator search is SPACE over the 3D viewport: space -> type e.g. "Add Circle", "Add Cube", "View All", "View Selected", "Checker Deselect", "Remove Doubles", "Maximize Area" -> return. F3 does nothing. Search only lists operators valid in the CURRENT editor/mode (an empty list = wrong name or wrong editor; Enter then does nothing).
+   VIEWS: use Numpad keys (pointer over viewport): numpad1 Front, numpad3 Right, numpad7 Top, numpad5 perspective/ortho, numpadperiod frame selected, numpad0 camera. Operator search has NO "View Front"/"View Top"/"Frame All" (always empty -> no visible change). Deselect-all search is the toggle "Select or Deselect All" (same as a).
 2. Viewport shortcuts need the pointer over the 3D Viewport: precede them with move to a clear spot like 430,470. Right-click selects objects/vertices in the viewport; left-click in the viewport places the 3D cursor (new objects spawn there, keep it at the origin; helper CURSOR warns). Right-click on empty space does NOT deselect: search "Deselect All".
 3. Typed transforms: g/r/s + optional axis + number + return, e.g. ["g","z","1",".","3","return"], ["r","z","4","5","return"], ["s","x","2","return"]. Extrude: fill with "f" first, then e + number + return (no axis letter) lifts along +Z; on an unfilled edge ring use e z <n> return. (The axis letter right after e can pick the wrong axis on a filled face.)
 4. Unfinished grab/rotate/scale/extrude/inset/bevel: escape cancels, return confirms; never leave a transform running. Wrong result: escape and redo, or Ctrl+Z once (only your own last step).
