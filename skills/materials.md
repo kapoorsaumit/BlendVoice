@@ -1,107 +1,87 @@
 ---
 name: materials
-summary: Create materials, set diffuse colours by hex and show them in the viewport in Blender 2.79 (verified pointer flow for the default 1350x681 window).
+summary: Create materials, set diffuse colours by hex and show them in the viewport in Blender 2.79 (normal narrow Properties editor, no maximize).
 when: material, materials, color, colour, paint, gold, shiny, texture, diffuse, hex, shade, shading, red, blue, green, brown, yellow, appear, look like, metal, metallic, cream
 ---
 
 # Materials and colours (Blender 2.79, Blender Render engine)
 
-Verified in real Blender 2.79 with the factory-startup window (1350x681, 0-1000
-grid over the Blender window). The Properties editor is narrow (grid x 867..1000),
-so its tab row only shows the first few tabs until you scroll it.
+Measured on the default 1350x681 client window (normal five-editor layout,
+0-1000 grid). The helper reports `PROPERTIES TAB: <tab>`, `MAXIMIZED AREA`,
+editor rects and the active object's `materials=[...]` / `material_info`.
+Treat those helper facts as authoritative over guesses.
 
-## READ THE SCREEN FIRST
-All numbers below are hints for the DEFAULT layout (normal five editors,
-Properties narrow). Before every click, find the control in the screenshot
-(the Diffuse row is the colour swatch next to the text "Diffuse"). If the
-Properties editor fills the window - a "Back to Previous" button at the
-top-left, no 3D viewport visible - the layout is MAXIMIZED: restore it first
-(pointer over that editor -> `space` -> "Maximize Area" -> `return`, or click
-"Back to Previous") and `look`. The helper also prints `LAYOUT WARNING` when
-an editor is maximized. NEVER run the New/Diffuse/Hex steps while the layout
-is maximized: those fixed positions only exist in the restored narrow panel.
+## Restore first if the layout is maximized
+If the helper prints `MAXIMIZED AREA` or `LAYOUT WARNING`, the fixed narrow
+positions below do not apply. Restore the normal layout FIRST: click the
+"Back to Previous" button at the top-left of the maximized editor (or, with
+the pointer over the big editor, `key space` -> "Maximize Area" toggles it
+back) and `look`. Do NOT maximize Properties as a way to reach Material.
 
-## Open the Material tab of the active object (Object Mode) — VERIFIED ROBUST ROUTE
-Ctrl+Space does NOT reach Blender on Windows (the IME swallows it), and
-scrolling the narrow tab row is easy to get wrong. Use **Maximize Area**
-instead (verified in real Blender 2.79):
-1. Move the pointer over the Properties editor (e.g. 930,500).
-2. `key space` → type "Maximize Area" → `key return`. The Properties editor now
-   fills the window (only the Info bar stays at the top).
-3. In the maximized Properties the tab row is at grid y≈54; the **Material**
-   tab (sphere icon) is at ≈ (162,54). `click` it → `look`. Objective check:
-   the helper line `PROPERTIES TAB: MATERIAL` appears.
-4. Restore the layout IMMEDIATELY: pointer over the Properties area → `key space` → type
-   "Maximize Area" → `key return` → `look`. The five editors must be back
-   (helper EDITORS shows VIEW_3D/PROPERTIES/OUTLINER/TIMELINE and no LAYOUT
-   WARNING) and `PROPERTIES TAB: MATERIAL` stays. Only now continue.
-5. Continue with the verified narrow-panel positions below (New ≈ 934,412,
-   Diffuse bar ≈ 900,772, Hex tab ≈ 896,620, hex field ≈ 881,674, confirm at
-   ≈ 897,846).
-6. Objective check: the helper's `ACTIVE:` line shows `materials=[...]` /
-   `material_info=[Name=#RRGGBB]` and `PROPERTIES TAB: MATERIAL`.
-
-Legacy scroll route (only from the fresh startup Render context): scroll at
-(930,207) with dy=-2 exactly 2–3 times in total, then click (937,205). Every
-extra scroll shifts the icons, so do not mix many scrolls and clicks; prefer the
-Maximize Area route above.
+## Open the Material tab (normal layout)
+1. In the narrow Properties editor (grid roughly x 867-1000) the tab row is
+   scrolled. Put the pointer over the tab row at about (930,207) and
+   `scroll` with `dy:-2` two to three times until the sphere **Material**
+   icon is visible (check the new screenshot).
+2. `click` the sphere Material icon where the screenshot shows it (about
+   (937,205) after the scroll). `look`.
+3. Objective check: helper shows `PROPERTIES TAB: MATERIAL`. If it shows
+   another tab (e.g. RENDER), the click missed: do not click the same spot
+   again — find the sphere icon in the screenshot, or scroll once more.
+   After two identical clicks with no helper fact change, the feedback names
+   the exact open tab and the missing controls; adapt instead of repeating.
+4. Only now use the narrow-panel positions below.
 
 ## Give a new object a material
-0. FIRST check the helper's `ACTIVE:` line. Objects created from Add menu
-   (Add Cube, Add Circle, ...) have `materials=[]` and need **New**. The default
+0. FIRST read the helper `ACTIVE:` line. Objects created from Add menus
+   (Add Cube, Add Circle, ...) have `materials=[]` and need **New**. The
    startup Cube ALREADY has `materials=[Material]` (`#E7E7E7`): do NOT click
-   New for it — that button is then the unlink "X" and removes the material.
-   Go straight to step 2 and recolour the existing material.
-1. Open the Material tab (above). An object without material shows an empty
-   slot and a **New** button at ≈ (934,412). Click it → Blender creates a
-   material named "Material" (or "Material.001") with the Principled-free
-   Blender Render layout: slots, Preview, **Diffuse**, Specular, Shading...
-2. Click the **Diffuse** colour bar at ≈ (900,772) (a light rectangle under
-   the Preview sphere). A colour-picker popup opens to the left of it.
-3. In the picker click **Hex** at ≈ (896,620) (next to RGB and HSV). The
-   slider row turns into a field reading `Hex: E7E7E7`.
-4. Click that hex field at ≈ (881,674), `hotkey ["control","a"]`, `type` the
-   six hex digits WITHOUT `#` (e.g. `8B3A2E`), press `return`.
-5. **Confirm** the colour by left-clicking the Properties label spot at
-   ≈ (897,846) (just below the picker popup, next to the Specular row). Verified
-   in real 2.79: this closes the popup, keeps the hex colour, and does NOT move
-   the 3D cursor. Do NOT click an empty viewport spot (that places the 3D
-   cursor and later objects spawn there) and do NOT press `escape` while the
-   picker is open (escape cancels the colour change back to the old value).
-6. `look`: the Diffuse swatch now shows the colour (e.g. dark red) and after
-   the next helper write `ACTIVE: ... material_info=[Material=#8B3A2E]`.
-7. Optional rename: `double_click` the material name in the slot list
-   (≈ 930,326), `hotkey ["control","a"]`, `type` the new name, `return`.
-8. Popups need a moment: put a `wait_until_changed` (timeout 3000) after
-   clicking the Material tab, after New and after the Diffuse bar, or end the
-   batch with `look` and continue in the next turn. A good two-turn split is:
-   turn A = [click Material tab, wait, (click New, wait,) click Diffuse bar,
-   wait, click Hex, wait, look]; turn B = [click hex field, Ctrl+A, type hex,
-   return, click Properties label (897,846), look].
+   New for it — that button is the unlink "X" and removes the material. Go
+   straight to step 2 to recolour its existing material.
+1. Empty material slot: `click` **New** at about (934,412) -> `wait_until_changed`.
+   Blender creates "Material" (or "Material.001") with the Blender Render
+   layout: slots, Preview, **Diffuse**, Specular, ...
+2. `click` the **Diffuse** colour bar at about (900,772) (light rectangle
+   below the Preview sphere) -> `wait_until_changed`. A colour picker opens.
+3. `click` **Hex** at about (896,620) -> the slider row becomes a field
+   `Hex: E7E7E7`.
+4. `click` the hex field at about (881,674), `hotkey ["control","a"]`, `type`
+   the six hex digits WITHOUT `#` (e.g. `8B3A2E`), `key return`.
+5. **Confirm** by left-clicking the Properties label spot at about (897,846)
+   (just below the popup, next to the Specular row). Verified in 2.79: this
+   closes the popup and keeps the colour. Never click an empty viewport spot
+   here (left click places the 3D cursor) and never press `escape` while the
+   picker is open (escape cancels the change).
+6. `look`: the swatch shows the colour and the helper's `ACTIVE:` line shows
+   `material_info=[Material=#8B3A2E]` (or the object's material name).
+7. Optional rename: `double_click` the material name in the slot list (about
+   930,326), `hotkey ["control","a"]`, `type` the new name, `key return`.
+
+Popups need a moment: put `wait_until_changed` (timeout 3000) after clicking
+Material, New and Diffuse, or split into two turns:
+turn A = [scroll/click Material tab, wait, (click New, wait,) click Diffuse
+bar, wait, click Hex, wait, look]; turn B = [click hex field, Ctrl+A, type
+hex, return, click Properties label (897,846), look].
 
 ## Show the colours in the 3D viewport
-- In this 2.79 build, tapping `z` toggles **Wireframe ↔ Solid** directly
-  (helper `VIEW3D: shading=`); Solid shows only grey geometry, not materials.
-- Press `hotkey ["shift","z"]` with the pointer over the viewport = operator
-  "Toggle Rendered Shading" (helper shows `VIEW3D: shading=RENDERED`). The
-  default Blender Render engine previews the real diffuse colours and scene
-  lights; a small scene refreshes in under ~2 s. Press Shift+Z again to return.
-- If a preview frame is still rendering, `wait_until_changed` or `look` again.
+- Tapping `z` toggles Wireframe <-> Solid directly (helper
+  `VIEW3D: shading=`); Solid shows grey geometry, not materials.
+- With the pointer over the viewport, `hotkey ["shift","z"]` = Toggle
+  Rendered Shading (helper shows `VIEW3D: shading=RENDERED`). In 2.79 the
+  default Blender Render preview shows the real diffuse colours and scene
+  lights; a small scene refreshes in under ~2 s. Press Shift+Z again to
+  return. If a frame is still rendering, `wait_until_changed` or `look`.
 
-## Existing materials
+## Existing materials and checks
 - The helper lists each selected/active object's materials and colours, e.g.
-  `material_info=[roofred=#8B3A2E]`, and `SCENE:` names every object. Use it to
-  check what is already coloured before doing work.
-- A duplicated object (Shift+D) keeps its material. `+` (the plus button in
-  the slot list) adds another slot when one object needs several materials.
-
-## Rules
-- The material is assigned to the ACTIVE object. If a click went to the wrong
-  editor or the wrong object is active, stop, check the helper's `ACTIVE:`
-  line, reselect the object and look again.
-- Avalanche warning: clicking random positions in the Material context can
-  collapse the Preview panel or change other settings. After a wrong click,
-  `look` and adapt positions to the new screenshot instead of repeating blindly.
+  `material_info=[RoofRed=#8B3A2E]`, and `SCENE:` names every object. Check
+  what is already coloured before doing work.
+- A duplicated object (Shift+D) keeps its material. `+` in the slot list adds
+  another slot when one object needs several materials.
+- The material is assigned to the ACTIVE object. Wrong active object or wrong
+  helper `ACTIVE:` line: select the right object or ask; do not keep clicking.
+- Wrong clicks in Properties can collapse the Preview panel or change other
+  settings; after a wrong click, `look` and adapt positions to the screenshot.
 - "Use Nodes" is not needed for diffuse colours in Blender Render; leave it
   off unless the user explicitly asks for Cycles shading.
 - Never use operator search for materials: "material" there means "Create

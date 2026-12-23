@@ -987,6 +987,66 @@ def test_ensure_input_focus_retries_then_pauses_and_tells_user(monkeypatch):
     ag._stop_event.clear()
 
 
+def test_summarize_maximized_area_and_properties_tab_facts():
+    s = sample_status()
+    s["areas"] = [
+        {"type": "INFO", "x": 0, "y": 655, "width": 1350, "height": 26},
+        {"type": "PROPERTIES", "x": 0, "y": 0, "width": 1350, "height": 654},
+    ]
+    s["maximized_area"] = "PROPERTIES"
+    s["properties_context"] = "RENDER"
+    out = HS.summarize(s)
+    assert "MAXIMIZED AREA: PROPERTIES" in out
+    assert "PROPERTIES TAB: RENDER" in out
+    assert "MATERIAL" in out and "RENDER" in out  # explains what is open vs missing
+    assert "ACTIVE: Cube [MESH]" in out and "#E7E7E7" in out
+    assert "EDITORS (0-1000 rect" in out
+
+
+def test_materials_workflow_no_maximize_area_route():
+    skills = {s.name: s for s in SK.load_skills()}
+    mat = skills["materials"].body
+    assert "Restore" in mat and "Back to Previous" in mat
+    assert "Use **Maximize Area**" not in mat
+    assert "(162,54)" not in mat and "162,54" not in mat
+    # prompt material section must not tell the model to maximize Properties
+    p = PR.BASE_PROMPT
+    start = p.index("8. Colours")
+    end = p.index("9. Skills", start)
+    mat_section = p[start:end]
+    assert "Maximize Area" not in mat_section and "162,54" not in mat_section
+    assert "Back to Previous" in p  # if something is already maximized, restore first
+
+
+def test_properties_click_twice_without_fact_change_explains_tab(monkeypatch):
+    from blendvoice import agent as AM
+    from blendvoice.config import Config
+
+    ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    before = sample_status()
+    before["areas"] = [
+        {"type": "INFO", "x": 0, "y": 655, "width": 1350, "height": 26},
+        {"type": "VIEW_3D", "x": 0, "y": 63, "width": 1170, "height": 591},
+        {"type": "PROPERTIES", "x": 1171, "y": 0, "width": 179, "height": 547},
+        {"type": "OUTLINER", "x": 1171, "y": 548, "width": 179, "height": 106},
+        {"type": "TIMELINE", "x": 0, "y": 0, "width": 1170, "height": 62},
+    ]
+    render = dict(before, properties_context="RENDER")
+    first = ag._properties_click_feedback(930, 230, render, render)
+    assert not first  # first click may be a legit tab switch
+    second = ag._properties_click_feedback(930, 230, render, render)
+    assert "RENDER" in second and "MATERIAL" in second and "missing" in second.lower()
+    # when MATERIAL is open but the active object has no material, say what is missing
+    ag._last_props_click = None
+    no_mat = dict(render, properties_context="MATERIAL", active_object={"name": "Circle", "type": "MESH", "materials": [], "material_info": []})
+    ag._properties_click_feedback(930, 230, no_mat, no_mat)
+    msg = ag._properties_click_feedback(930, 230, no_mat, no_mat)
+    assert "MATERIAL" in msg and "Circle" in msg and "NO material" in msg
+    # clicks outside the Properties editor are ignored
+    ag._last_props_click = None
+    assert ag._properties_click_feedback(400, 400, render, render) == ""
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config

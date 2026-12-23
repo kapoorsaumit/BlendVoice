@@ -30,7 +30,7 @@ from PIL import ImageChops
 from .actions import Action, ActionParseError, ParsedBatch, flatten_sequence, parse_actions, sanitize_model_text
 from .config import HELPER_SCRIPT, Config
 from .coords import FrameGeometry, norm_to_screen
-from .helper_status import read_status, summarize
+from .helper_status import areas_normalized, read_status, summarize
 from .input_ctl import FocusLost, InputBlocked, InputController, StopRequested
 from .logs import get_logger
 from .model_adapter import Cost, ModelError, VisionAdapter, create_adapter, user_content
@@ -351,6 +351,7 @@ class Agent:
         self._issue: str | None = None
         self._recoveries = 0
         self._fallback_used = False
+        self._last_props_click: tuple[float, float, str] | None = None
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -468,6 +469,7 @@ class Agent:
         self._fallback_used = False
         self._failure.reset()
         self._record_count = 0
+        self._last_props_click = None
 
     def _queue_user(self, text: str) -> None:
         with self._lock:
@@ -1362,6 +1364,58 @@ class Agent:
         self._event("needs_focus_resolved")
         self._suppress_takeover(1.2)
 
+    def _properties_click_feedback(self, x: float, y: float, before: dict | None, after: dict | None) -> str:
+        """A click inside Properties that is repeated at the same spot without
+        changing the helper's PROPERTIES TAB fact gets an explicit correction:
+        which tab is open and which controls are missing."""
+        if not before or not after:
+            return ""
+        rect = None
+        for a in areas_normalized(before):
+            if a.get("type") == "PROPERTIES":
+                rect = a.get("rect")
+                break
+        if not rect:
+            return ""
+        try:
+            inside = rect[0] <= float(x) <= rect[2] and rect[1] <= float(y) <= rect[3]
+        except Exception:
+            inside = False
+        if not inside:
+            self._last_props_click = None
+            return ""
+        tab_before = str(before.get("properties_context", "") or "")
+        tab_after = str(after.get("properties_context", "") or "")
+        prev = self._last_props_click
+        self._last_props_click = (float(x), float(y), tab_after)
+        changed = tab_after != tab_before
+        repeated = bool(
+            prev and abs(prev[0] - float(x)) <= 18 and abs(prev[1] - float(y)) <= 18 and prev[2] == tab_after and not changed
+        )
+        if not repeated:
+            return ""
+        act = after.get("active_object") or {}
+        name = act.get("name", "?")
+        if tab_after.upper() == "MATERIAL":
+            mats = act.get("materials") or [m.get("name") for m in (act.get("material_info") or []) if m.get("name")]
+            if not mats:
+                return (
+                    f"PROPERTIES FACT: you clicked the same Properties spot twice and the helper still shows "
+                    f"PROPERTIES TAB: MATERIAL; active object {name} has NO material (materials=[]), so the "
+                    "Diffuse/Hex controls are missing. Click New (or select the right object) instead of repeating that click."
+                )
+            return (
+                f"PROPERTIES FACT: you clicked the same Properties spot twice with no change; PROPERTIES TAB: MATERIAL "
+                f"is open and active object {name} has materials={mats}. Stop repeating the click and continue."
+            )
+        open_tab = tab_after or "unknown"
+        return (
+            f"PROPERTIES FACT: you clicked the same Properties spot twice and the helper still shows "
+            f"PROPERTIES TAB: {open_tab} (not MATERIAL); the New/Diffuse/materials controls are missing. "
+            "Do not repeat that click: scroll the narrow Properties tab row until the sphere Material icon is visible, "
+            "or click the sphere icon where the screenshot shows it."
+        )
+
     def _execute_batch(self, actions: list[Action], frame: Frame, verifying: bool = False) -> Action | None:
         self._batch_feedback = []
         self._batch_had_change = False
@@ -1535,6 +1589,20 @@ class Agent:
             if msg:
                 self._batch_feedback.append(msg)
             self._event("action_result", turn=self.turn, action=action.name, result=msg[:200])
+            if name in ("click", "double_click") and status:
+                px, py = float(action.args.get("x", 0)), float(action.args.get("y", 0))
+                in_props = False
+                for a in areas_normalized(status):
+                    if a.get("type") == "PROPERTIES":
+                        r = a.get("rect") or (0, 0, 0, 0)
+                        in_props = r[0] <= px <= r[2] and r[1] <= py <= r[3]
+                        break
+                if in_props:
+                    after_props = self._fresh_status(0.35)
+                    pfb = self._properties_click_feedback(px, py, status, after_props)
+                    if pfb:
+                        self._batch_feedback.append(pfb)
+                        self._event("properties_fact", message=pfb)
             self._try_sleep(0.09)
         return terminal
 

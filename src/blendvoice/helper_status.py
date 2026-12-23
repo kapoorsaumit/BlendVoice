@@ -171,16 +171,27 @@ def summarize(status: dict[str, Any] | None, note: str = "") -> str:
                 "LAYOUT WARNING: an editor is maximized or hidden (editors now: "
                 + ", ".join(sorted(types))
                 + "). All fixed grid coordinates in the skills are for the NORMAL layout. "
-                "Restore it first: pointer over the big editor -> key space -> type 'Maximize Area' -> key return "
-                "(or click the 'Back to Previous' button at the top-left), then look."
+                "Restore it first: click the 'Back to Previous' button at the top-left, or pointer over the big editor "
+                "-> key space -> type 'Maximize Area' -> key return; then look."
             )
+    maximized = status.get("maximized_area")
+    if maximized:
+        lines.append(
+            f"MAXIMIZED AREA: {maximized} — fixed grid coordinates do NOT apply. Restore the normal layout FIRST "
+            "(click 'Back to Previous' at top-left, or pointer over the big editor -> key space -> 'Maximize Area' -> return) and look."
+        )
     v = status.get("view3d")
     if v:
         lines.append(f"VIEW3D: shading={v.get('shading')}; perspective={v.get('perspective')}; distance={v.get('distance')}")
     pc = status.get("properties_context")
     if pc:
-        extra = " (Material context is OPEN)" if str(pc).upper() == "MATERIAL" else ""
-        lines.append(f"PROPERTIES TAB: {pc}{extra}")
+        if str(pc).upper() == "MATERIAL":
+            lines.append(f"PROPERTIES TAB: {pc} (Material context is OPEN)")
+        else:
+            lines.append(
+                f"PROPERTIES TAB: {pc} (NOT MATERIAL — New/Diffuse/materials controls are missing; "
+                "scroll the narrow Properties tab row to the sphere Material icon and click it where the screenshot shows it)"
+            )
     cur = status.get("cursor")
     try:
         cur_off = cur is not None and any(abs(float(c)) > 1e-4 for c in cur)
