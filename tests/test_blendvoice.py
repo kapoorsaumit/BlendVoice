@@ -697,10 +697,10 @@ def test_config_fallback_model_env(monkeypatch):
     assert Config().fallback_model == ""
 
 
-def test_http_bridge_dispatches_text(monkeypatch):
+def test_http_bridge_dispatches_text(monkeypatch, tmp_path):
     from blendvoice.bridge import Bridge
 
-    monkeypatch.delenv("BLENDVOICE_BRIDGE", raising=False)
+    monkeypatch.setenv("BLENDVOICE_BRIDGE", "1")
 
     class Stub:
         state = "idle"
@@ -713,17 +713,18 @@ def test_http_bridge_dispatches_text(monkeypatch):
             self.state = "running"
 
     stub = Stub()
-    br = Bridge(stub, port=0)
+    br = Bridge(stub, port=0, token="test-token", token_path=tmp_path / "token.txt")
     assert br.start()
     try:
         import httpx
 
         base = f"http://127.0.0.1:{br.port}"
         assert httpx.get(base + "/health", timeout=5).json()["ok"] is True
-        r = httpx.post(base + "/task", json={"text": "  build   me a house "}, timeout=5)
+        hdr = {"X-BlendVoice-Token": "test-token"}
+        r = httpx.post(base + "/task", json={"text": "  build   me a house "}, headers=hdr, timeout=5)
         assert r.status_code == 200
         assert stub.texts == ["build me a house"]
-        assert httpx.post(base + "/task", json={"text": ""}, timeout=5).status_code == 400
+        assert httpx.post(base + "/task", json={"text": ""}, headers=hdr, timeout=5).status_code == 400
         assert httpx.get(base + "/nope", timeout=5).status_code == 404
     finally:
         br.stop()
@@ -1707,6 +1708,76 @@ def test_confirm_accepts_button_typed_and_voice_yes_no_and_means_no_on_close_tim
     d6 = SimpleNamespace(q=_q.Queue(), agent=SimpleNamespace(_stop_event=stop_ev))
     assert UI.BlendVoiceUI._confirm_from_worker(d6, "Delete?") is False
     assert UI.CONFIRM_TIMEOUT_S > 0
+
+
+def test_local_bridge_off_by_default_and_requires_json_token_and_allowed_origin(tmp_path, monkeypatch):
+    import http.client, json
+    from types import SimpleNamespace
+    from blendvoice import bridge as B
+
+    calls = []
+
+    class FakeAgent:
+        state = "idle"
+        config = SimpleNamespace(data_dir=tmp_path / "dotblendvoice")
+
+        def submit_text(self, text):
+            calls.append(text)
+
+    assert B.is_allowed_origin("http://localhost:5173")
+    assert B.is_allowed_origin("http://127.0.0.1:8765")
+    assert not B.is_allowed_origin("https://evil.example")
+    assert not B.is_allowed_origin("null") and not B.is_allowed_origin("")
+
+    monkeypatch.delenv("BLENDVOICE_BRIDGE", raising=False)
+    b0 = B.Bridge(FakeAgent(), port=0, token="tok-off")
+    assert b0.start() is False and b0.error and "disabled" in b0.error
+    assert not b0.token_path.exists()
+
+    monkeypatch.setenv("BLENDVOICE_BRIDGE", "1")
+    agent = FakeAgent()
+    br = B.Bridge(agent, port=0, token="tok-secret-123")
+    assert br.start() is True
+    try:
+        tok_path = tmp_path / "dotblendvoice" / "bridge-token.txt"
+        assert br.token_path == tok_path and tok_path.read_text(encoding="utf-8").strip() == "tok-secret-123"
+
+        def req(method, path, body=None, headers=None):
+            c = http.client.HTTPConnection("127.0.0.1", br.port, timeout=4)
+            c.request(method, path, body=body, headers=headers or {})
+            r = c.getresponse()
+            data = r.read()
+            status = r.status
+            c.close()
+            return status, data
+
+        body = json.dumps({"text": "delete everything"})
+        # evil browser origin rejected even with JSON + valid token
+        s, _ = req("POST", "/task", body, {"Content-Type": "application/json", "Origin": "https://evil.example", "X-BlendVoice-Token": "tok-secret-123"})
+        assert s == 403 and calls == []
+        # text/plain form body rejected even from allowed origin + token
+        s, _ = req("POST", "/task", body, {"Content-Type": "text/plain", "Origin": "http://localhost:5173", "X-BlendVoice-Token": "tok-secret-123"})
+        assert s == 415 and calls == []
+        s, _ = req("POST", "/task", body, {"Content-Type": "application/x-www-form-urlencoded", "X-BlendVoice-Token": "tok-secret-123"})
+        assert s == 415 and calls == []
+        # no Origin: only with the token
+        s, _ = req("POST", "/task", body, {"Content-Type": "application/json"})
+        assert s == 401 and calls == []
+        s, _ = req("POST", "/task", body, {"Content-Type": "application/json", "X-BlendVoice-Token": "wrong"})
+        assert s == 401 and calls == []
+        # allowed origin + JSON + token works
+        s, _ = req("POST", "/task", body, {"Content-Type": "application/json; charset=utf-8", "Origin": "http://localhost:5173", "X-BlendVoice-Token": "tok-secret-123"})
+        assert s == 200 and calls == ["delete everything"]
+        # no Origin with token header / Authorization bearer works (curl/tests)
+        s, _ = req("POST", "/task", json.dumps({"text": "hello"}), {"Content-Type": "application/json", "X-BlendVoice-Token": "tok-secret-123"})
+        assert s == 200 and calls[-1] == "hello"
+        s, _ = req("POST", "/task", json.dumps({"text": "again"}), {"Content-Type": "application/json", "Authorization": "Bearer tok-secret-123"})
+        assert s == 200 and calls[-1] == "again"
+        # browser preflight from evil origin refused
+        s, _ = req("OPTIONS", "/task", headers={"Origin": "https://evil.example"})
+        assert s == 403
+    finally:
+        br.stop()
 
 
 def test_prompt_is_compact_and_screen_first(monkeypatch):

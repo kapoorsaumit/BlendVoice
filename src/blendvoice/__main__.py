@@ -262,9 +262,11 @@ def run_bridge(config: Config) -> int:
     agent = Agent(config, CB())
     bridge = Bridge(agent)
     if not bridge.start():
-        print(f"Could not start the web bridge: {bridge.error or 'disabled by BLENDVOICE_BRIDGE'}", file=sys.stderr)
+        print(f"Could not start the web bridge: {bridge.error or 'disabled'}", file=sys.stderr)
+        if "disabled" in str(bridge.error or ""):
+            print("Set BLENDVOICE_BRIDGE=1 to opt in (e.g. $env:BLENDVOICE_BRIDGE='1'; python -m blendvoice --bridge).", file=sys.stderr)
         return 1
-    print(f"BlendVoice web bridge: http://{bridge.host}:{bridge.port}  (POST /task {{\"text\": ...}}; open the input bar at http://localhost:5173)", flush=True)
+    print(f"BlendVoice web bridge: http://{bridge.host}:{bridge.port}  (POST /task JSON; token file: {bridge.token_path}; send X-BlendVoice-Token header)", flush=True)
     print(f"model: {config.model} | resolved: {getattr(agent, 'adapter', None) and 'on first task'} | log: {log_file(config)} | Ctrl+C to stop", flush=True)
     try:
         while True:

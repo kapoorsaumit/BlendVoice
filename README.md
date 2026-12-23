@@ -465,10 +465,9 @@ as BlendVoice's web input bar:
 - `web/src/components/ui/dictation-dune-demo.tsx` — its auto-playing demo
 - `web/src/components/ui/glyph-mound-voice-input.tsx` + `demo.tsx` — previous
   Glyph Mound input bar, kept for reference
-- `web/src/App.tsx` — **Microphone** mode (Web Speech API + getUserMedia level;
-  stopping POSTs the transcript to the local agent bridge at
-  `http://127.0.0.1:8765/task`, started by `start.ps1`; `BLENDVOICE_BRIDGE=0`
-  disables it) and **Demo (auto-play)** mode (built-in sentence, nothing sent).
+- `web/src/App.tsx` — **Microphone** mode (Web Speech API + getUserMedia level)
+  and **Demo (auto-play)** mode (built-in sentence, nothing sent). The local
+  agent bridge is **off by default**.
 
 Note: Microphone mode uses the browser's Web Speech API (Chrome/Edge — the
 vendor may process audio remotely); the Tk overlay (hold Alt+Space) keeps
@@ -478,12 +477,35 @@ speech-to-text fully local.
 cd web && npm install && npm run dev    # http://localhost:5173
 ```
 
-Or one command (starts the headless bridge `python -m blendvoice --bridge` on
-`127.0.0.1:8765`, the Vite dev server, and opens the browser):
+### Enabling the local bridge (opt-in, token-protected)
+
+The bridge is off unless `BLENDVOICE_BRIDGE=1`. Start it headless (or set the
+same variable before the normal UI):
 
 ```powershell
-.\web\start-web.ps1
+$env:BLENDVOICE_BRIDGE = "1"
+$env:BLENDVOICE_BRIDGE_PORT = "8765"
+python -m blendvoice --bridge
 ```
+
+A random per-session token is written to
+`%USERPROFILE%\.blendvoice\bridge-token.txt` (override the path with
+`BLENDVOICE_BRIDGE_TOKEN_FILE`; the token is never printed or logged). Every
+`POST /task` or `POST /text` must send `Content-Type: application/json` and
+the token in `X-BlendVoice-Token: <token>` (or `Authorization: Bearer <token>`).
+Browser requests with an `Origin` are accepted only from localhost origins
+(`http://localhost:*`, `http://127.0.0.1:*`, `https://localhost:*`); requests
+with no `Origin` are accepted only with the token. Example for a test harness:
+
+```powershell
+$tok = (Get-Content "$env:USERPROFILE\.blendvoice\bridge-token.txt").Trim()
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8765/task `
+  -ContentType "application/json" -Headers @{ "X-BlendVoice-Token" = $tok } `
+  -Body '{"text":"Add a cube"}'
+```
+
+`web/start-web.ps1` now launches the bridge only when you set
+`BLENDVOICE_BRIDGE=1` and its browser client must send the token header.
 
 See [`web/README.md`](web/README.md) for the folder layout, props, why
 `components/ui` matters to the shadcn CLI, and fresh-project setup steps.
