@@ -23,12 +23,13 @@ vertices or edges selected; Extrude/Inset need faces, edges or vertices.
   is **Play Animation** (Screen: Play Animation) and starts timeline playback
   (a red "Anim Player" appears in the top bar and frames advance). If that ever
   happens, press `escape` to stop playback.
-- Safe "select everything" pattern at any time (verified in real Blender 2.79):
-  `key space` → type "Deselect All" → `key return` (deselects all; header shows
-  `Verts:0/N`), then `key a` (selects all; header `Verts:N/N`). Use this after
-  Checker Deselect or any operation that changed the selection.
-- `key a` alone: selects all when nothing or only part is selected; deselects
-  all when everything is already selected.
+- Safe "select everything" pattern at any time, using the helper `EDIT
+  SELECTION` counts (`verts S/T selected`): if NONE are selected, `key a` once
+  selects all; if SOME are selected (e.g. after Checker Deselect), `key a` twice
+  (`a`, `a`) deselects then selects all; if ALL are selected, `key a` once
+  deselects all. Verify the helper shows `verts T/T selected` before continuing.
+- `key a` alone: selects all when nothing is selected; deselects all when
+  something is already selected (a toggle - see the count rule above).
 
 ## Common operations
 - Make edge/face: with 2+ vertices selected, `key f` creates an edge or a face
@@ -38,8 +39,9 @@ vertices or edges selected; Extrude/Inset need faces, edges or vertices.
   `hotkey ["shift", "r"]`.
 - Merge duplicate/coincident vertices: operator search "Remove Doubles"
   (this is the 2.79 name; 2.8+ calls it Merge by Distance).
-- Recalculate normals outside: make sure all faces are selected (search "Select
-  None" then `key a`; header `Verts:N/N`), then `hotkey ["control", "n"]` (in
+- Recalculate normals outside: make sure all faces are selected (check helper
+  `EDIT SELECTION`: NONE selected -> `a` once; SOME selected -> `a` twice; ALL
+  selected -> no press; header `Verts:N/N`), then `hotkey ["control", "n"]` (in
   Edit Mode Ctrl+N is Recalculate Outside and is allowed when the helper
   confirms Edit Mode) or use operator search "Recalculate Outside".
 - Delete: `key x` opens the Delete menu (Vertices/Edges/Faces/...). With the

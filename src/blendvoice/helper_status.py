@@ -118,6 +118,29 @@ def summarize(status: dict[str, Any] | None, note: str = "") -> str:
     sel = status.get("selected_objects") or []
     names = [f"{o.get('name')}[{o.get('type')}]" for o in sel]
     lines.append(f"SELECTED ({status.get('selected_count', len(sel))}): {', '.join(names) if names else 'none'}")
+    es = status.get("edit_selection")
+    if isinstance(es, dict):
+        parts: list[str] = []
+        any_sel = False
+        all_sel = True
+        for key in ("verts", "edges", "faces"):
+            v = es.get(key) or {}
+            try:
+                n_sel, n_tot = int(v.get("selected", 0)), int(v.get("total", 0))
+            except Exception:
+                n_sel, n_tot = 0, 0
+            parts.append(f"{key} {n_sel}/{n_tot} selected")
+            if n_sel > 0:
+                any_sel = True
+            if n_tot <= 0 or n_sel < n_tot:
+                all_sel = False
+        if not any_sel:
+            rule = "NONE selected: key a once = select all (a twice clears again)"
+        elif all_sel:
+            rule = "ALL selected: key a once = deselect all; key a twice = select all (clear, then select)"
+        else:
+            rule = "SOME selected: key a once = deselect all; key a twice = select all (first clears, second selects)"
+        lines.append("EDIT SELECTION: " + "; ".join(parts) + " — " + rule)
     objs = status.get("scene_objects") or []
     if objs:
         lines.append(

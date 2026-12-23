@@ -106,6 +106,23 @@ def _object_info(obj):
     return d
 
 
+def _edit_selection(active, mode):
+    """Live read-only Edit Mode mesh selection counts via bmesh (no edits)."""
+    if active is None or getattr(active, "type", "") != "MESH" or str(mode) != "EDIT_MESH":
+        return None
+    try:
+        import bmesh
+
+        bm = bmesh.from_edit_mesh(active.data)
+        return {
+            "verts": {"selected": sum(1 for v in bm.verts if v.select), "total": len(bm.verts)},
+            "edges": {"selected": sum(1 for e in bm.edges if e.select), "total": len(bm.edges)},
+            "faces": {"selected": sum(1 for f in bm.faces if f.select), "total": len(bm.faces)},
+        }
+    except Exception:
+        return None
+
+
 def _active_operators():
     wm = _safe(lambda: bpy.context.window_manager, None)
     ops = _safe(lambda: wm.operators, None)
@@ -180,6 +197,7 @@ def build_status():
         "filepath": _safe(lambda: bpy.data.filepath, ""),
         "is_dirty": bool(_safe(lambda: bpy.data.is_dirty, False)),
         "mode": _safe(lambda: ctx.mode, ""),
+        "edit_selection": _edit_selection(active, _safe(lambda: ctx.mode, "")),
         "active_object": _object_info(active),
         "selected_count": len(selected),
         "selected_objects": [_object_info(o) for o in selected[:24]],

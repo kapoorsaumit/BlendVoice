@@ -22,8 +22,10 @@ Selection rule in 2.79
 `tab` into Edit Mode ALREADY selects every vertex of the primitive. **Do not
 press `a` after `tab`**: in Blender 2.79 `a` is a toggle — if everything is
 selected, `a` DESELECTS everything and the transforms do nothing. Only when a
-step below says "select all": `key space` → type "Deselect All" → `key return`,
-then `key a`. NEVER use Alt+A in 2.79: Alt+A is Play Animation and starts
+step below says "select all": read the helper `EDIT SELECTION: verts S/T
+selected` line and use the `a` toggle rule — NONE selected: `key a` once;
+SOME selected: `key a` twice (first deselects, second selects all); ALL
+selected: nothing. NEVER use Alt+A in 2.79: Alt+A is Play Animation and starts
 timeline playback; if playback starts, press `escape` to stop it.
 
 ## READ FIRST: colours — get to the Material tab the robust way (verified in real 2.79)
@@ -74,8 +76,8 @@ Pointer over the viewport: `space` → type "Add Circle" → `return` → `look`
 back over the viewport (do not click the model). `tab` → sequences
 `r z 4 5 return`, `s x 3 . 8 return`, `s y 3 return`, `g z 2 . 6 return`,
 `e z 1 . 7 return`, `s 0 return` → `space`, type "Remove Doubles", `return` →
-select all (`space`, type "Deselect All", `return`, then `a`) → `space`, type
-"Recalculate Outside", `return` → `tab` → `look`.
+select all (check helper `EDIT SELECTION`; SOME selected -> `key a` twice) →
+`space`, type "Recalculate Outside", `return` → `tab` → `look`.
 This gives a pyramid roof overhanging 0.3 on every side, apex at z=4.3.
 Always type the axis on this extrude: verified in real 2.79, `e 1 . 7 return`
 on the unfilled circle ring moved the ring sideways along X (+1.7 in X, zero

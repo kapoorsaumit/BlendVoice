@@ -17,6 +17,7 @@ from blendvoice import coords as C
 from blendvoice import helper_status as HS
 from blendvoice import model_adapter as MA
 from blendvoice import pricing as P
+from blendvoice import prompt as PR
 from blendvoice import safety as S
 from blendvoice import skills as SK
 
@@ -387,6 +388,55 @@ def test_summarize_mentions_material_hex():
     assert "ACTIVE: Cube [MESH]" in out
     assert "mat(#E7E7E7)" in out
     assert "PROPERTIES TAB: MATERIAL" in out
+
+
+def test_summarize_edit_selection_counts_and_rule():
+    s = sample_status()
+    s["mode"] = "EDIT_MESH"
+    s["edit_selection"] = {
+        "verts": {"selected": 5, "total": 10},
+        "edges": {"selected": 5, "total": 10},
+        "faces": {"selected": 0, "total": 0},
+    }
+    out = HS.summarize(s)
+    assert "EDIT SELECTION: verts 5/10 selected; edges 5/10 selected; faces 0/0 selected" in out
+    # some selected: a once deselects, a twice selects all
+    assert "key a once = deselect all; key a twice = select all" in out
+    s["edit_selection"] = {
+        "verts": {"selected": 0, "total": 10},
+        "edges": {"selected": 0, "total": 10},
+        "faces": {"selected": 0, "total": 0},
+    }
+    out0 = HS.summarize(s)
+    assert "NONE selected" in out0
+    assert "key a once = select all" in out0
+    s["edit_selection"] = {
+        "verts": {"selected": 10, "total": 10},
+        "edges": {"selected": 10, "total": 10},
+        "faces": {"selected": 1, "total": 1},
+    }
+    out_all = HS.summarize(s)
+    assert "ALL selected" in out_all
+
+
+def test_prompt_and_skills_count_based_selection_and_star_recipe():
+    skills = {s.name: s for s in SK.load_skills()}
+    texts = [PR.BASE_PROMPT, skills["selecting"].body, skills["stars-gears"].body]
+    for text in texts:
+        assert "EDIT SELECTION" in text or "selected/total" in text or "selected" in text.lower()
+        assert '"Deselect All"' not in text  # 2.79 search has no such operator
+        assert "Menu Select" not in text
+    assert "EDIT SELECTION" in PR.BASE_PROMPT
+    assert "a once" in PR.BASE_PROMPT and "a twice" in PR.BASE_PROMPT
+    # selecting skill must not tell the model to press a right after tab
+    sel = skills["selecting"].body
+    assert "already selects all" in sel
+    assert "count" in sel.lower()
+    star = skills["stars-gears"].body
+    assert "10" in star and "Checker Deselect" in star and "0.45" in star
+    assert "0.3" in star  # real thickness
+    # Extra Objects star is launch-disabled and has a typo'd property in 2.79
+    assert "Simple Star" in star and "innter_radius" in star
 
 
 def test_summarize_cursor_warning():
