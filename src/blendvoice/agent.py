@@ -54,6 +54,43 @@ TERMINAL = {"idle", "stopped", "done", "error"}
 MAX_RECOVERIES = 4  # automatic "send the screenshot back to the model to diagnose" turns per run
 
 _GREETING_WORDS = {"hi", "hello", "hey", "hiya", "howdy", "yo", "there", "greetings"}
+_SMALLTALK_WORDS = _GREETING_WORDS | {
+    "how", "are", "you", "doing", "today", "going", "it", "its", "it's", "whats", "what's",
+    "up", "hows", "how's", "howre", "how're", "thanks", "thank", "so", "much", "very",
+    "good", "morning", "afternoon", "evening", "nice", "to", "see", "meet", "well", "fine", "great",
+}
+# Questions that are just polite offers - any reply to them is a fresh command.
+_OFFER_QUESTIONS = (
+    "what would you like me to do", "what would you like me to build", "what would you like to do",
+    "what should i build", "what should we build", "what should i do", "how can i help", "how may i help",
+    "anything else", "what next", "what should i do next", "what would you like to build",
+)
+_TASK_VERBS = {
+    "make", "build", "create", "add", "delete", "remove", "open", "render", "move", "scale", "rotate",
+    "colour", "color", "paint", "save", "export", "import", "model", "draw", "extrude", "bevel", "inset",
+    "join", "apply", "set", "change", "turn", "fix", "undo", "clear", "start", "launch", "show", "switch",
+    "rename", "duplicate", "hide", "select", "deselect", "place", "put", "sculpt", "shade", "smooth",
+}
+
+
+def _looks_like_new_task(text: str, question: str = "") -> bool:
+    """While the agent is in waiting_input (it asked a question), decide whether
+    the next user message is an ANSWER to that question or a NEW command/task.
+    Without this, a model that asks 'What would you like me to do?' traps every
+    later command inside the old session (the 'I'm doing well, thanks!' loop)."""
+    low = " ".join((text or "").lower().split()).strip(" .!?")
+    if not low:
+        return False
+    q = " ".join((question or "").lower().split())
+    if any(p in q for p in _OFFER_QUESTIONS):
+        return True
+    words = [w.strip(".,!?;:'\"") for w in low.replace(",", " ").split()]
+    words = [w for w in words if w]
+    if len(words) >= 2 and any(w in _TASK_VERBS for w in words):
+        return True
+    if len(words) >= 7:
+        return True
+    return False
 _LOCAL_PHRASE_REPLIES = {
     "how are you": "I'm ready to help — what should we build in Blender?",
     "how are you doing": "I'm ready to help — what should we build in Blender?",
@@ -81,6 +118,16 @@ def local_reply_for(text: str) -> str | None:
     words = [w.strip(".,!?;:'\"") for w in low.replace(",", " ").split()]
     words = [w for w in words if w]
     if words and all(w in _GREETING_WORDS for w in words):
+        return "Hello! What should I build in Blender?"
+    # Greeting and/or small talk mixed together, e.g. "Hi, how are you?"
+    if words and all(w in _SMALLTALK_WORDS for w in words):
+        if "thank" in words or "thanks" in words:
+            return "You're welcome!"
+        asks_how = any(w in {"how", "how's", "hows", "how're", "howre", "what's", "whats"} for w in words)
+        if asks_how:
+            return "Hello! I'm doing well and ready to help — what should we build in Blender?"
+        if any(w in _GREETING_WORDS for w in words):
+            return "Hello! What should I build in Blender?"
         return "Hello! What should I build in Blender?"
     return None
 
@@ -437,6 +484,16 @@ class Agent:
                 except Exception:
                     pass
                 return
+        if self.state == "waiting_input" and _looks_like_new_task(text, self.question or ""):
+            # A model question (e.g. "What would you like me to do?") must not trap
+            # later commands in the old session: end it and start the new task.
+            old = self._thread
+            self._transcript("system", "New request — starting a fresh task instead of answering the old question.")
+            self.stop("replaced by a new request")
+            if old is not None and old is not threading.current_thread():
+                old.join(3.0)
+            self.start_task(text)
+            return
         with self._lock:
             if self.state in ("running", "awaiting_confirm", "paused", "waiting_input"):
                 self._event("user", text=text, during=self.state)

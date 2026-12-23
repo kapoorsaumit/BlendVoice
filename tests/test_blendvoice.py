@@ -701,7 +701,10 @@ def test_local_greeting_is_instant_without_model_or_blender():
 
     assert local_reply_for("Hello, hi") == "Hello! What should I build in Blender?"
     assert local_reply_for("hello") and local_reply_for("thanks!")
+    assert local_reply_for("Hi, how are you?").startswith("Hello! I'm doing well")
+    assert local_reply_for("how are you doing today").startswith("Hello!")
     assert local_reply_for("open blender and make a bucket") is None
+    assert local_reply_for("Make a bucket") is None
     seen: list[tuple[str, str]] = []
 
     class CB(Callbacks):
@@ -715,6 +718,33 @@ def test_local_greeting_is_instant_without_model_or_blender():
     ag.submit_text("Hello, hi")
     assert ag.state == "done" and ag.turn == 0  # no model call, no task started
     assert any(r == "assistant" and t.startswith("Hello!") for r, t in seen)
+    ag2 = Agent(Config(), CB(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    ag2.submit_text("Hi, how are you?")
+    assert ag2.state == "done" and ag2.turn == 0
+
+
+def test_waiting_input_new_command_starts_fresh_task():
+    from blendvoice.agent import Agent, Callbacks, _looks_like_new_task
+    from blendvoice.config import Config
+
+    assert _looks_like_new_task("Make a bucket now!", "What would you like me to do?")
+    assert _looks_like_new_task("Delete everything that's available on this plane right now.", "Which object?")
+    assert not _looks_like_new_task("the left one", "Which object do you mean, the cube or the lamp?")
+    assert not _looks_like_new_task("yes", "Delete all 3 objects?")
+    ag = Agent(Config(), Callbacks(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    calls: list[tuple[str, str]] = []
+    ag.stop = lambda reason="": calls.append(("stop", reason))  # type: ignore
+    ag.start_task = lambda text, record=True: calls.append(("start", text))  # type: ignore
+    ag._queue_user = lambda text: calls.append(("queue", text))  # type: ignore
+    ag.state = "waiting_input"
+    ag.question = "What would you like me to do?"
+    ag.submit_text("Make a bucket now!")
+    assert ("start", "Make a bucket now!") in calls and not any(c[0] == "queue" for c in calls)
+    calls.clear()
+    ag.state = "waiting_input"
+    ag.question = "Which object do you mean, the cube or the lamp?"
+    ag.submit_text("the left cube")
+    assert any(c[0] == "queue" for c in calls) and not any(c[0] == "start" for c in calls)
 
 
 def test_parse_shorthand_single_key_objects():
