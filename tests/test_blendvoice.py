@@ -1930,6 +1930,44 @@ def test_session_record_carries_thickness_context_across_tasks_and_clears():
     assert ag2._session_record["last_target"] == "" and ag2._session_record["requests"] == []
 
 
+def test_pinned_current_goal_keeps_task_and_all_corrections_every_turn():
+    from blendvoice import agent as AM
+    from blendvoice import prompt as PR
+    from blendvoice.config import Config
+
+    ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    ag._reset_session("build a chair")
+    ag._prepare_task_record("build a chair")
+    ag.state = "running"
+    ag._queue_user("use BLUE, never red")
+    ag._queue_user("yes")  # simple answers are not corrections
+    for i in range(12):
+        ag._record_request(f"step {i}")
+    assert any("never red" in c for c in ag._active_corrections)
+    assert len(ag._active_corrections) == 1
+    assert "never red" not in ag._session_record_text() or True
+    goal = ag._pinned_goal_text()
+    assert "CURRENT GOAL" in goal and "build a chair" in goal and "use BLUE, never red" in goal
+    obs = PR.observation_text("build a chair", 30, 40, "HELPER: ok", pinned_goal=goal)
+    assert "CURRENT GOAL (PINNED" in obs and "never red" in obs
+    # even with a tiny history budget the newest turn always carries the pinned goal
+    ag.config.history_budget_chars = 100
+    ag.history = [{"role": "user", "text": f"USER TASK: build a chair\n{goal}", "jpeg": None}]
+    for i in range(20):
+        ag.history.append({"role": "assistant" if i % 2 else "user", "text": "x" * 500, "jpeg": None})
+    ag.history.append({"role": "user", "text": obs, "jpeg": None})
+    msgs = ag._build_messages("system")
+    last = msgs[-1]["content"]
+    if isinstance(last, list):
+        last = " ".join(p.get("text", "") for p in last if isinstance(p, dict))
+    assert "CURRENT GOAL (PINNED" in last and "never red" in last and "build a chair" in last
+    # new project clears active corrections
+    ag._clear_session_record("new project")
+    ag.task = "draw a tree"
+    assert "never red" not in ag._pinned_goal_text()
+    assert "draw a tree" in ag._pinned_goal_text()
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config

@@ -418,6 +418,7 @@ class Agent:
         self._last_batch_sent_sig = ""
         self._last_batch_created_sig = ""
         self._session_record = self._new_session_record()
+        self._active_corrections: list[str] = []
         self._session_file: str | None = None
         self._watch = None
 
@@ -564,6 +565,7 @@ class Agent:
 
     def _queue_user(self, text: str) -> None:
         self._record_request(text)
+        self._add_active_correction(text)
         with self._lock:
             self._pending_user.append(text)
             self._correction_event.set()
@@ -1111,7 +1113,7 @@ class Agent:
                     "No API key. Set DEEPSEEK_API_KEY in your environment (or BLENDVOICE_API_KEY for a custom base URL) and start BlendVoice again.",
                 )
                 return
-            self.history = [{"role": "user", "text": f"USER TASK: {self.task}", "jpeg": None}]
+            self.history = [{"role": "user", "text": f"USER TASK: {self.task}\n{self._pinned_goal_text()}", "jpeg": None}]
             feedback: list[str] = []
             user_lines: list[str] = []
             while True:
@@ -1191,6 +1193,7 @@ class Agent:
                                 '{"action":"done","summary":"<what you verified>"}. If anything is missing or wrong, reply with corrective actions.'
                             ),
                             session_context=self._session_record_text(),
+                            pinned_goal=self._pinned_goal_text(),
                         )
                         feedback = []
                         user_lines = []
@@ -1261,6 +1264,7 @@ class Agent:
                             window_line=f"{frame.win.client_size[0]}x{frame.win.client_size[1]} client px, image {frame.image_size[0]}x{frame.image_size[1]}, capture={frame.method}",
                             history_note=recovery_note,
                             session_context=self._session_record_text(),
+                            pinned_goal=self._pinned_goal_text(),
                         )
                         feedback = []
                         user_lines = []
@@ -1652,7 +1656,28 @@ class Agent:
 
     def _clear_session_record(self, reason: str = "") -> None:
         self._session_record = self._new_session_record()
+        self._active_corrections = []
         self._event("session_record_cleared", reason=reason)
+
+    def _add_active_correction(self, text: str) -> None:
+        text = " ".join(str(text or "").split())
+        if not text:
+            return
+        low = text.lower().strip(" .!?")
+        simple = {"yes", "no", "y", "n", "ok", "okay", "sure", "continue", "go on", "cancel"}
+        if low in simple:
+            return
+        existing = {c.lower() for c in self._active_corrections}
+        if low not in existing:
+            self._active_corrections.append(text[:300])
+
+    def _pinned_goal_text(self) -> str:
+        """CURRENT GOAL with task + ALL active corrections; sent every turn and
+        never trimmed by history budgeting (3.5)."""
+        txt = f"CURRENT GOAL (PINNED, never drop): task: {self.task}"
+        if getattr(self, "_active_corrections", None):
+            txt += "; active user corrections (must keep applying): " + " | ".join(self._active_corrections)
+        return txt
 
     def _prepare_task_record(self, task: str) -> None:
         low = (task or "").lower()
@@ -1661,6 +1686,7 @@ class Agent:
         self._record_request(task)
 
     def _record_request(self, text: str) -> None:
+        # called for tasks/corrections; active corrections handled separately
         text = " ".join(str(text or "").split())
         if not text:
             return
