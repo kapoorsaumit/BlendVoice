@@ -1378,6 +1378,54 @@ def test_diff_status_and_auto_resume_note_tell_model_what_changed(monkeypatch):
     assert ag._takeover_pause is False and ag._manual_pause is False
 
 
+def test_done_goal_checks_reject_flat_star_duplicates_and_missing_gold():
+    from blendvoice import done_check as DC
+
+    base = sample_status()
+    baseline = DC.snapshot_objects(base)
+
+    def with_objs(*objs):
+        s = sample_status()
+        s["scene_objects"] = list(base["scene_objects"]) + list(objs)
+        return s
+
+    def obj(name, dims, loc=(0, 0, 0), verts=20, polys=12, colour=None):
+        mi = [{"name": "Material", "diffuse_hex": colour}] if colour else []
+        return {"name": name, "type": "MESH", "location": list(loc), "dimensions": list(dims),
+                "material_info": mi, "mesh": {"verts": verts, "edges": 30, "polys": polys}}
+
+    # A3 run 2: flat single-face disc claimed as "star filled and extruded" -> rejected
+    flat = with_objs(obj("Circle", [1.9, 1.9, 0.0], verts=10, polys=1))
+    issues = DC.verify_done_goal("Draw a 3D star", "star filled and extruded", flat, baseline)
+    txt = " | ".join(issues)
+    assert "flat" in txt or "thickness" in txt
+    assert "star mesh" in txt
+    # A3 run 3: two overlapping identical stars -> rejected as unexpected duplicate
+    dup = with_objs(obj("Star", [1.809, 1.902, 0.3]), obj("Star.001", [1.809, 1.902, 0.3]))
+    issues = DC.verify_done_goal("Draw a 3D star", "star done", dup, baseline)
+    assert any("duplicate" in i for i in issues)
+    # A5: gold requested but material still default grey -> rejected; gold -> accepted
+    grey = with_objs(obj("Star", [1.809, 1.902, 0.3], colour="#E7E7E7"))
+    issues = DC.verify_done_goal("Make it gold", "it is gold", grey, baseline)
+    assert any("gold" in i and "colour" in i for i in issues)
+    gold = with_objs(obj("Star", [1.809, 1.902, 0.3], colour="#D4A017"))
+    assert DC.verify_done_goal("Make it gold", "it is gold", gold, baseline) == []
+    assert DC.verify_done_goal("Draw a 3D gold star", "gold star done", gold, baseline) == []
+    # expected objects must exist
+    issues = DC.verify_done_goal("Add a sphere", "sphere added", base, baseline)
+    assert any("sphere" in i for i in issues)
+    # "two cubes" allows two same-place cubes; no duplicate warning
+    two = with_objs(obj("Cube.001", [2, 2, 2], verts=8, polys=6))
+    issues = DC.verify_done_goal("Add two cubes", "two cubes", two, baseline)
+    assert not any("duplicate" in i for i in issues)
+    # parts that should touch are far apart -> rejected
+    apart = with_objs(obj("Seat", [1, 1, 0.2], loc=(0, 0, 0), colour=None), obj("Leg", [0.2, 0.2, 1], loc=(5, 0, 0)))
+    issues = DC.verify_done_goal("Make a chair with parts touching", "chair done", apart, baseline)
+    assert any("touch" in i or "separated" in i for i in issues)
+    # helper unavailable -> no rejection (screenshot verification still applies)
+    assert DC.verify_done_goal("Draw a 3D star", "done", None, baseline) == []
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config

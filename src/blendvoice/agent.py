@@ -29,6 +29,7 @@ from PIL import ImageChops
 
 from .actions import Action, ActionParseError, ParsedBatch, flatten_sequence, parse_actions, sanitize_model_text
 from .config import HELPER_SCRIPT, Config
+from .done_check import snapshot_objects, verify_done_goal
 from .coords import FrameGeometry, norm_to_screen
 from .helper_status import areas_normalized, diff_status, read_status, summarize
 from .input_ctl import FocusLost, InputBlocked, InputController, StopRequested
@@ -358,6 +359,7 @@ class Agent:
         self._takeover_pause = False
         self._resume_by_user = False
         self._resume_note = ""
+        self._baseline_objects: dict | None = None
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -481,6 +483,7 @@ class Agent:
         self._takeover_pause = False
         self._resume_by_user = False
         self._resume_note = ""
+        self._baseline_objects = None
 
     def _queue_user(self, text: str) -> None:
         with self._lock:
@@ -1051,6 +1054,8 @@ class Agent:
                         self._prev_change_sig = ""
                         self._prev_change_desc = ""
                         status = self._fresh_status(0.5)
+                        if self._baseline_objects is None and status:
+                            self._baseline_objects = snapshot_objects(status)
                         helper_txt = summarize(status)
                         obs = observation_text(
                             task=self.task,
@@ -1110,6 +1115,8 @@ class Agent:
                         self._prev_change_sig = ""
                         self._prev_change_desc = ""
                         status = self._fresh_status(0.6)
+                        if self._baseline_objects is None and status:
+                            self._baseline_objects = snapshot_objects(status)
                         helper_txt = summarize(status)
                         obs = observation_text(
                             task=self.task,
@@ -1339,6 +1346,25 @@ class Agent:
                     self._prev_frame = self._frame if self._looked_after else frame
                     if terminal is not None and terminal.name == "done":
                         summary = str(terminal.args.get("summary", "Done."))
+                        # Deterministic goal-vs-helper-facts check BEFORE accepting
+                        # any done (first claim or verification claim).
+                        goal_status = self._fresh_status(0.5)
+                        if self._baseline_objects is None and goal_status:
+                            self._baseline_objects = snapshot_objects(goal_status)
+                        issues = verify_done_goal(self.task, summary, goal_status, self._baseline_objects)
+                        if issues:
+                            msg = (
+                                "DONE REJECTED by helper facts: " + "; ".join(issues) +
+                                ". Do NOT say done until this is fixed. Look at the fresh screenshot, fix the missing/wrong result, then look again before claiming done."
+                            )
+                            feedback.append(msg)
+                            self._verify_summary = None
+                            self._prev_frame = None
+                            self._prev_change_sig = ""
+                            self._prev_change_desc = ""
+                            self._transcript("system", msg)
+                            self._event("done_rejected", summary=summary, issues=issues)
+                            continue
                         if verifying:
                             self.final_summary = summary
                             raise RunStopped("done", summary)

@@ -254,16 +254,24 @@ def _scene_objects(limit):
     for obj in _safe(lambda: bpy.context.scene.objects, []) or []:
         if len(out) >= limit:
             break
-        out.append(
-            {
-                "name": obj.name,
-                "type": obj.type,
-                "selected": bool(_safe(lambda: obj.select, False)),
-                "location": [round(v, 3) for v in _safe(lambda: obj.location, [])],
-                "dimensions": [round(v, 3) for v in _safe(lambda: obj.dimensions, [])],
-                "material_info": _material_info(obj),
-            }
-        )
+        entry = {
+            "name": obj.name,
+            "type": obj.type,
+            "selected": bool(_safe(lambda: obj.select, False)),
+            "location": [round(v, 3) for v in _safe(lambda: obj.location, [])],
+            "dimensions": [round(v, 3) for v in _safe(lambda: obj.dimensions, [])],
+            "material_info": _material_info(obj),
+            "modifiers": [m.type for m in _safe(lambda: obj.modifiers, [])],
+        }
+        if obj.type == "MESH":
+            mesh = _safe(lambda: obj.data, None)
+            if mesh is not None:
+                entry["mesh"] = {
+                    "verts": len(_safe(lambda: mesh.vertices, [])),
+                    "edges": len(_safe(lambda: mesh.edges, [])),
+                    "polys": len(_safe(lambda: mesh.polygons, [])),
+                }
+        out.append(entry)
     return out
 
 
