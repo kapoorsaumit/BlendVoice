@@ -38,7 +38,7 @@ from .monitor import any_input_held
 from .model_adapter import Cost, ModelError, VisionAdapter, create_adapter, user_content
 from .pricing import DailyBudget, estimate_upper_bound, TOKENHARBOR_FLASH, TOKENHARBOR_FREE
 from .prompt import build_system_prompt, observation_text
-from .safety import GateContext, check_action
+from .safety import Decision, GateContext, check_action
 from .skills import Skill, load_skills, select_skills
 from .windows import (
     BlenderWindow,
@@ -367,6 +367,12 @@ class Agent:
         self._baseline_names: set[str] | None = None
         self._session_created: set[str] = set()
         self._axis_pending = False
+        self._baseline_names = None
+        self._scene_fp = None
+        self._agent_change_depth = 0
+        self._pending_agent_change = False
+        self._last_input_at = 0.0
+        self._input_was_undo = False
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -494,6 +500,11 @@ class Agent:
         self._baseline_names = None
         self._session_created = set()
         self._axis_pending = False
+        self._scene_fp = None
+        self._agent_change_depth = 0
+        self._pending_agent_change = False
+        self._last_input_at = 0.0
+        self._input_was_undo = False
 
     def _queue_user(self, text: str) -> None:
         with self._lock:
@@ -670,8 +681,12 @@ class Agent:
         if self.state not in ("running", "awaiting_confirm"):
             if self.state == "paused":
                 self._user_took_over_since_edit = True
+                self._agent_change_depth = 0
+                self._assistant_edit_count = 0
             return
         self._user_took_over_since_edit = True
+        self._agent_change_depth = 0
+        self._assistant_edit_count = 0
         info = dict(getattr(self._watch, "last_takeover_info", {}) or {})
         detail = f"{info.get('device', 'input')} {info.get('event', kind)}"
         if info.get("distance"):
@@ -683,8 +698,9 @@ class Agent:
         self._event("takeover", input_kind=kind, **info)
 
     def note_undo_possible(self) -> bool:
-        """Ctrl+Z is only pressed when the last change was the assistant's."""
-        return self._assistant_edit_count > 0 and not self._user_took_over_since_edit
+        """Ctrl+Z is only pressed when the latest real scene change was the
+        assistant's (view/selection/mode changes do not count as edits)."""
+        return self._agent_change_depth > 0 and not self._user_took_over_since_edit
 
     @property
     def busy(self) -> bool:
@@ -834,9 +850,10 @@ class Agent:
         self._frame = frame
         return frame
 
-    def _fresh_status(self, max_wait: float = 0.5) -> dict | None:
+    def _fresh_status(self, max_wait: float = 0.5, after_ts: float | None = None) -> dict | None:
         """Helper payload for the current Blender pid, waiting briefly for a
-        write that reflects the latest action."""
+        write that reflects the latest action. With after_ts, only a payload
+        written at/after that time is accepted (otherwise None = stale)."""
         win = self._window()
         if win is None:
             return None
@@ -846,9 +863,13 @@ class Agent:
             s = read_status(pid=win.pid, max_age_s=1.5)
             if s is None:
                 return None
-            age = time.time() - float(s.get("timestamp", 0))
-            if age <= 0.45 or time.monotonic() >= deadline:
+            ts = float(s.get("timestamp", 0))
+            age = time.time() - ts
+            fresh = age <= 0.45 and (after_ts is None or ts >= after_ts - 0.03)
+            if fresh:
                 return s
+            if time.monotonic() >= deadline:
+                return None if after_ts is not None else s
             time.sleep(0.04)
 
     # ------------------------------------------------------------------ Blender launch
@@ -1068,6 +1089,7 @@ class Agent:
                             self._baseline_objects = snapshot_objects(status)
                             self._baseline_names = set(self._baseline_objects)
                             self._session_created = set()
+                        self._observe_scene_status(status)
                         helper_txt = summarize(status)
                         obs = observation_text(
                             task=self.task,
@@ -1131,6 +1153,7 @@ class Agent:
                             self._baseline_objects = snapshot_objects(status)
                             self._baseline_names = set(self._baseline_objects)
                             self._session_created = set()
+                        self._observe_scene_status(status)
                         helper_txt = summarize(status)
                         obs = observation_text(
                             task=self.task,
@@ -1544,14 +1567,129 @@ class Agent:
         created = {n for n in scene if n not in base}
         self._session_created = created | {n for n in self._session_created if n in scene and n not in base}
 
-    def _refresh_session_created(self) -> None:
+    @staticmethod
+    def _scene_fingerprint(status: dict | None) -> tuple | None:
+        """Real scene content only: object set, type, dimensions, location,
+        materials, mesh counts, filepath. View/selection/mode/active/cursor do
+        NOT count as edits (so looking around never enables Ctrl+Z)."""
+        if not isinstance(status, dict):
+            return None
+        objs = status.get("scene_objects")
+        if not isinstance(objs, list):
+            return None
+        rows = []
+        for o in objs:
+            if not isinstance(o, dict):
+                continue
+            mats = tuple(
+                (str(m.get("name", "")), str(m.get("diffuse_hex", "")))
+                for m in (o.get("material_info") or [])
+                if isinstance(m, dict)
+            )
+            dims = tuple(round(float(v), 3) for v in (o.get("dimensions") or []) if isinstance(v, (int, float)))
+            loc = tuple(round(float(v), 3) for v in (o.get("location") or []) if isinstance(v, (int, float)))
+            mesh = o.get("mesh") if isinstance(o.get("mesh"), dict) else {}
+            rows.append(
+                (
+                    str(o.get("name", "")),
+                    str(o.get("type", "")),
+                    dims,
+                    loc,
+                    mats,
+                    int(mesh.get("verts", 0) or 0),
+                    int(mesh.get("polys", 0) or 0),
+                )
+            )
+        return (str(status.get("filepath", "") or ""), tuple(sorted(rows)))
+
+    def _observe_scene_status(self, status: dict | None, input_pending: bool = False) -> bool:
+        fp = self._scene_fingerprint(status)
+        if fp is None:
+            return False
+        if self._scene_fp is None:
+            self._scene_fp = fp
+            self._pending_agent_change = False
+            return False
+        if fp == self._scene_fp:
+            if input_pending:
+                self._pending_agent_change = False
+            return False
+        recent_agent = self._pending_agent_change and (time.time() - self._last_input_at) < 2.5
+        if input_pending or recent_agent:
+            self._agent_change_depth += 1
+            self._user_took_over_since_edit = False
+            self._event("scene_change", by="assistant", depth=self._agent_change_depth)
+        else:
+            self._agent_change_depth = 0
+            self._user_took_over_since_edit = True
+            self._event("scene_change", by="external_or_user")
+            self._transcript("system", "Scene changed outside BlendVoice (user edit); undo is left to the user.")
+        self._assistant_edit_count = self._agent_change_depth
+        self._scene_fp = fp
+        self._pending_agent_change = False
+        return True
+
+    def _fresh_after_input(self) -> dict | None:
         try:
-            st = self._fresh_status(0.35)
+            return self._fresh_status(0.95, after_ts=self._last_input_at)
+        except TypeError:
+            return self._fresh_status(0.35)
+
+    def _refresh_session_created(self, input_pending: bool = True) -> None:
+        try:
+            st = self._fresh_after_input()
         except StopRequested:
             raise
         except Exception:
             st = None
         self._track_session_objects(st)
+        if self._input_was_undo:
+            self._input_was_undo = False
+            fp = self._scene_fingerprint(st)
+            if fp is not None:
+                self._scene_fp = fp
+            self._pending_agent_change = False
+            return
+        if input_pending and st is not None:
+            self._observe_scene_status(st, input_pending=True)
+        elif st is not None:
+            self._observe_scene_status(st, input_pending=False)
+
+    @staticmethod
+    def _is_undo_keys(keys: list[str]) -> bool:
+        low = {str(k).lower() for k in (keys or [])}
+        return "control" in low and "z" in low and not ({"shift", "option", "alt"} & low)
+
+    def _undo_gate(self, action: Action) -> None:
+        if self.note_undo_possible():
+            return
+        decision = Decision(
+            "confirm",
+            "Ctrl+Z: the latest real scene change was not made by BlendVoice (the user edited/took over, or it is unknown).",
+            "Ctrl+Z may undo a change YOU made, not BlendVoice. Allow undo anyway?",
+        )
+        self._safety_confirm(decision, action)
+
+    def _after_undo(self, before_fp: tuple | None, was_ours: bool) -> None:
+        self._input_was_undo = True
+        try:
+            st = self._fresh_after_input()
+        except StopRequested:
+            raise
+        except Exception:
+            st = None
+        fp = self._scene_fingerprint(st)
+        if fp is not None:
+            changed = before_fp is None or fp != before_fp
+            self._scene_fp = fp
+            if changed and was_ours:
+                self._agent_change_depth = max(0, self._agent_change_depth - 1)
+            else:
+                self._agent_change_depth = 0
+        else:
+            self._agent_change_depth = 0
+        self._assistant_edit_count = self._agent_change_depth
+        self._event("undo_checked", changed=bool(fp is not None and before_fp is not None and fp != before_fp), depth=self._agent_change_depth)
 
     def _update_axis_pending(self, action: Action) -> None:
         if action.name == "key":
@@ -1758,6 +1896,7 @@ class Agent:
             # ---- safety gate with fresh helper facts
             status = self._fresh_status(0.4)
             self._track_session_objects(status)
+            self._observe_scene_status(status)
             axis_constraint = bool(
                 name == "key" and str(action.args.get("key", "")).lower() in ("x", "y", "z") and self._axis_pending
             )
@@ -1811,6 +1950,8 @@ class Agent:
             # and tell the user without spending a model turn.
             self._ensure_input_focus()
             self._note_change_candidate(action)
+            self._last_input_at = time.time()
+            self._pending_agent_change = True
             try:
                 msg = self._run_input(action, frame)
             except SafetyAbort as exc:
@@ -1837,7 +1978,7 @@ class Agent:
                     self._issue = f"Input failed for {action.brief()}: {exc}. Nothing was sent."
                 break
             self._update_axis_pending(action)
-            self._refresh_session_created()
+            self._refresh_session_created(input_pending=True)
             if self._current_action_changes and name not in ("move", "wait_until_changed"):
                 # The last change is now the assistant's (undo becomes allowed
                 # until the user takes over again).
@@ -1915,8 +2056,19 @@ class Agent:
     def _wait_for_answer(self, question: str) -> str:
         self._set_state("waiting_input", question)
         self._event("ask", question=question)
+        last_poll = 0.0
         while True:
             self._raise_if_stop()
+            now = time.monotonic()
+            if now - last_poll >= 0.3:
+                last_poll = now
+                try:
+                    st = self._fresh_status(0.02)
+                except StopRequested:
+                    raise
+                except Exception:
+                    st = None
+                self._observe_scene_status(st, input_pending=False)
             with self._lock:
                 if self._pending_user:
                     answer = self._pending_user.popleft()
@@ -1967,13 +2119,14 @@ class Agent:
             return ""
         if name == "hotkey":
             keys = a["keys"]
-            if "control" in keys and "z" in keys and not any(k in keys for k in ("shift", "option")):
-                # Undo: only when the last change was ours.
-                if not self.note_undo_possible():
-                    return "Ctrl+Z was NOT pressed: the last change was not made by BlendVoice (or the user has taken over since), so undo is left to the user."
+            undo = self._is_undo_keys(keys)
+            before_fp = self._scene_fp
+            was_ours = self.note_undo_possible()
+            if undo:
+                self._undo_gate(action)
             c.hotkey(keys, hold_ms=a.get("hold_ms", 40))
-            if "control" in keys and ("z" in keys or "y" in keys):
-                self._assistant_edit_count = max(0, self._assistant_edit_count - 1)
+            if undo:
+                self._after_undo(before_fp, was_ours)
             return ""
         if name == "type":
             c.type_text(a["text"])
@@ -1997,7 +2150,15 @@ class Agent:
                 else:
                     axis_pending = False
                     self._pre_input_safety(sub)
-                    c.hotkey(sub.args["keys"], hold_ms=sub.args.get("hold_ms", 35))
+                    kkeys = sub.args.get("keys", [])
+                    undo = sub.name == "hotkey" and self._is_undo_keys(kkeys)
+                    before_fp = self._scene_fp
+                    was_ours = self.note_undo_possible()
+                    if undo:
+                        self._undo_gate(sub)
+                    c.hotkey(kkeys, hold_ms=sub.args.get("hold_ms", 35))
+                    if undo:
+                        self._after_undo(before_fp, was_ours)
                 if i + 1 < len(a["keys"]):
                     self._try_sleep(0.035)
             self._axis_pending = bool(axis_pending)

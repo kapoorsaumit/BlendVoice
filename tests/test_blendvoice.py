@@ -1518,6 +1518,88 @@ def test_sequence_checks_each_key_with_fresh_facts_and_stops_on_deny(monkeypatch
     assert ("key_down", "x") not in keys and ("key_down", "return") not in keys
 
 
+def test_undo_only_after_latest_real_scene_change_was_ours(monkeypatch):
+    import copy, time
+    from blendvoice import agent as AM
+    from blendvoice import input_ctl as IC
+    from blendvoice.config import Config
+    from blendvoice import actions as A
+    from types import SimpleNamespace
+
+    def st(loc=(0, 0, 0), shading="SOLID", selected=("Cube",), mode="OBJECT"):
+        s = copy.deepcopy(sample_status())
+        s["scene_objects"][0]["location"] = list(loc)
+        s["selected_objects"] = [{"name": n, "type": "MESH"} for n in selected]
+        s["mode"] = mode
+        s["view3d"] = {"shading": shading, "perspective": "PERSP", "distance": 14.0}
+        return s
+
+    ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    base = st()
+    ag._observe_scene_status(base)
+    assert not ag.note_undo_possible()
+    # view / selection / mode changes are NOT edits -> Ctrl+Z still not allowed
+    for view_only in (st(shading="WIREFRAME"), st(selected=("Cube", "Star")), st(mode="EDIT_MESH")):
+        ag._observe_scene_status(view_only)
+    assert ag._agent_change_depth == 0 and not ag.note_undo_possible()
+    # an agent input that really changes the scene enables ONE undo
+    ag._last_input_at = time.time()
+    ag._pending_agent_change = True
+    ag._observe_scene_status(st(loc=(0, 0, 1.0)), input_pending=True)
+    assert ag._agent_change_depth == 1 and ag.note_undo_possible()
+    # after one Ctrl+Z the scene is checked; depth goes 0 -> the next Ctrl+Z asks
+    before_fp = ag._scene_fp
+    monkeypatch.setattr(ag, "_fresh_status", lambda *a, **k: st(loc=(0, 0, 0)))
+    ag._after_undo(before_fp, True)
+    assert ag._agent_change_depth == 0 and not ag.note_undo_possible()
+
+    # takeover resets the undo allowance even if it was previously >0
+    ag._agent_change_depth = 5
+    ag.state = "running"
+    monkeypatch.setattr(AM, "any_input_held", lambda: True)
+    watch = SimpleNamespace(monitor=SimpleNamespace(idle_for=lambda: 0.0, last_user_input=time.monotonic()), last_takeover_info={})
+    ag.set_watch(watch)
+    ag.user_takeover("key_down")
+    assert ag._agent_change_depth == 0 and not ag.note_undo_possible()
+    ag._stop_event.set()
+
+    # user edit during waiting_input is detected via helper facts and blocks undo
+    ag2 = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    ag2._observe_scene_status(base)
+    ag2._agent_change_depth = 2
+    ag2._user_took_over_since_edit = False
+    monkeypatch.setattr(ag2, "_fresh_status", lambda *a, **k: st(loc=(3, 0, 0)))
+    ag2._pending_user.append("no, the other one")
+    ans = ag2._wait_for_answer("which cube?")
+    assert ans == "no, the other one"
+    assert ag2._agent_change_depth == 0 and ag2._user_took_over_since_edit and not ag2.note_undo_possible()
+
+    # Ctrl+Z inside a sequence is gated too and denial stops the sequence
+    class CB(AM.Callbacks):
+        def __init__(self):
+            self.confirms = []
+
+        def confirm(self, q):
+            self.confirms.append(q)
+            return False
+
+    cb = CB()
+    b = _FakeBackend()
+    ic = IC.InputController(backend=b)
+    monkeypatch.setattr(ic, "_check", lambda: None)
+    monkeypatch.setattr(ic, "_sleep", lambda s: None)
+    ag3 = AM.Agent(Config(), cb, adapter=MA.VisionAdapter("m", "k", "https://x"), controller=ic)
+    ag3.state = "running"
+    ag3._agent_change_depth = 0
+    monkeypatch.setattr(ag3, "_fresh_status", lambda *a, **k: st())
+    action = A.parse_actions('{"action":"sequence","keys":[{"hotkey":["control","z"]}]}').actions[0]
+    frame = SimpleNamespace(win=SimpleNamespace(hwnd=1))
+    with pytest.raises(AM.SafetyAbort):
+        ag3._run_input(action, frame)
+    assert cb.confirms and "undo" in cb.confirms[0].lower()
+    assert not any(e[0] == "key_down" and e[1] == "control" for e in b.events)
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config
