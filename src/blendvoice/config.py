@@ -29,11 +29,25 @@ def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "on", "yes")
 
 
+def _default_base_url() -> str:
+    """Explicit BLENDVOICE_BASE_URL wins. Without it, a Token Harbor key
+    ("thk_...", only valid on tokenharbor.ai - api.deepseek.com rejects it
+    with HTTP 401) is routed to Token Harbor automatically so a single key
+    variable just works; official sk- keys keep api.deepseek.com."""
+    explicit = os.environ.get("BLENDVOICE_BASE_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+    key = (os.environ.get("DEEPSEEK_API_KEY", "") or os.environ.get("BLENDVOICE_API_KEY", "")).strip()
+    if key.startswith("thk_"):
+        return "https://tokenharbor.ai"
+    return "https://api.deepseek.com"
+
+
 @dataclass
 class Config:
     model: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_MODEL", "deepseek-flash"))
     fallback_model: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_FALLBACK_MODEL", "").strip())
-    base_url: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_BASE_URL", "https://api.deepseek.com").rstrip("/"))
+    base_url: str = field(default_factory=_default_base_url)
     adapter: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_ADAPTER", "deepseek"))
     daily_cap_usd: float = field(default_factory=lambda: _env_float("BLENDVOICE_DAILY_CAP", 1.0))
     max_turns: int = field(default_factory=lambda: _env_int("BLENDVOICE_MAX_TURNS", 40))

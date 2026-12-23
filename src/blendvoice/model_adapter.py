@@ -76,6 +76,14 @@ def friendly_http_error(status: int, raw: str, model: str) -> tuple[str, bool]:
             "Top up at tokenharbor.ai/dashboard, use the free model (deepseek-flash), or start a Pass on the account that owns this key.",
             False,
         )
+    if status == 401:
+        return (
+            "Model API rejected the API key (HTTP 401). Check the key value. A Token Harbor key "
+            "(starts with thk_) only works on https://tokenharbor.ai, never on api.deepseek.com; "
+            "when no base URL is set, thk_ keys are now routed to Token Harbor automatically "
+            "(or pass BLENDVOICE_BASE_URL=https://tokenharbor.ai).",
+            False,
+        )
     retry = status in (429, 500, 502, 503, 504)
     return f"Model API HTTP {status}: {raw}", retry
 
@@ -274,13 +282,19 @@ def create_adapter(config: Config) -> VisionAdapter:
     if is_tokenharbor and not base.rstrip("/").endswith("/v1"):
         base = base.rstrip("/") + "/v1"
     if adapter in ("generic", "openai-compatible"):
-        key = os.environ.get("OPENAI_COMPATIBLE_API_KEY") or os.environ.get("BLENDVOICE_API_KEY") or ""
+        key = (
+            os.environ.get("OPENAI_COMPATIBLE_API_KEY")
+            or os.environ.get("BLENDVOICE_API_KEY")
+            or os.environ.get("DEEPSEEK_API_KEY")
+            or ""
+        )
         result: VisionAdapter = GenericVisionAdapter(config.model, key or None, base)
     elif host == "api.deepseek.com":
         key = os.environ.get("DEEPSEEK_API_KEY") or os.environ.get("BLENDVOICE_API_KEY")
         result = DeepSeekAdapter(config.model, key, base)
     else:
-        key = os.environ.get("BLENDVOICE_API_KEY")
+        # Token Harbor or another custom gateway: accept either key variable.
+        key = os.environ.get("BLENDVOICE_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
         result = DeepSeekAdapter(config.model, key, base)
     if is_tokenharbor:
         # Token Harbor catalog: deepseek-v4.1-flash:free runs on the account's

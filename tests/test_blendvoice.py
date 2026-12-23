@@ -600,6 +600,37 @@ def test_friendly_http_errors():
     assert retry is False and "wallet" in m.lower()
     m, retry = friendly_http_error(503, "upstream unavailable", "m")
     assert retry is True
+    m, retry = friendly_http_error(401, "Authentication Fails, Your api key: ****eNBA is invalid", "deepseek-flash")
+    assert retry is False and "thk_" in m and "tokenharbor.ai" in m
+
+
+def test_tokenharbor_key_autodetected_when_no_base_url(monkeypatch):
+    from blendvoice.config import Config
+    from blendvoice.pricing import TOKENHARBOR_FREE
+
+    monkeypatch.delenv("BLENDVOICE_BASE_URL", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.setenv("BLENDVOICE_API_KEY", "thk_live_test")
+    cfg = Config()
+    assert cfg.base_url == "https://tokenharbor.ai"
+    ad = MA.create_adapter(cfg)
+    assert ad.model == "deepseek-v4.1-flash:free" and ad.price == TOKENHARBOR_FREE
+    assert ad.endpoint().endswith("/v1/chat/completions") and ad._key == "thk_live_test"
+    # an explicit base URL always wins
+    monkeypatch.setenv("BLENDVOICE_BASE_URL", "https://other.example.com")
+    assert Config().base_url == "https://other.example.com"
+    monkeypatch.delenv("BLENDVOICE_BASE_URL", raising=False)
+    # a thk_ key placed in DEEPSEEK_API_KEY also routes and authenticates
+    monkeypatch.delenv("BLENDVOICE_API_KEY", raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "thk_live_test2")
+    cfg2 = Config()
+    ad2 = MA.create_adapter(cfg2)
+    assert cfg2.base_url == "https://tokenharbor.ai"
+    assert ad2._key == "thk_live_test2"
+    assert ad2.model == "deepseek-v4.1-flash:free"
+    # official DeepSeek keys keep the default host
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    assert Config().base_url == "https://api.deepseek.com"
 
 
 def test_config_fallback_model_env(monkeypatch):
