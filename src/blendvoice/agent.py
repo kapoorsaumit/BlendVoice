@@ -18,6 +18,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import threading
 import time
 from collections import deque
@@ -373,6 +374,7 @@ class Agent:
         self._pending_agent_change = False
         self._last_input_at = 0.0
         self._input_was_undo = False
+        self._backups: dict[str, str] = {}
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -505,6 +507,7 @@ class Agent:
         self._pending_agent_change = False
         self._last_input_at = 0.0
         self._input_was_undo = False
+        self._backups = {}
 
     def _queue_user(self, text: str) -> None:
         with self._lock:
@@ -1703,6 +1706,52 @@ class Agent:
         elif action.name in ("click", "double_click", "right_click", "drag", "move", "scroll", "type", "hotkey", "wait_until_changed"):
             self._axis_pending = False
 
+    def _ensure_backup_before_edit(self, action: Action, status: dict | None) -> None:
+        """Before the first edit of a saved .blend, copy the file on disk to a
+        timestamped backup and tell the user (unsaved changes are not in it).
+        If the copy fails, ask before editing."""
+        if not isinstance(status, dict):
+            return
+        path = str(status.get("filepath", "") or "").strip()
+        if not path or path in self._backups:
+            return
+        src = Path(path)
+        dest_dir = Path(self.config.backup_dir)
+        try:
+            if not src.exists():
+                raise FileNotFoundError(f"file not found: {path}")
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            ts = time.strftime("%Y%m%d-%H%M%S")
+            dest = dest_dir / f"{src.stem}-{ts}{src.suffix or '.blend'}"
+            n = 1
+            while dest.exists():
+                dest = dest_dir / f"{src.stem}-{ts}-{n}{src.suffix or '.blend'}"
+                n += 1
+            shutil.copy2(src, dest)
+        except Exception as exc:
+            decision = Decision(
+                "confirm",
+                f"Could not back up the saved .blend {path} before editing ({exc}).",
+                f"Backup FAILED for {path} ({exc}). Edit without a backup?",
+            )
+            self._safety_confirm(decision, action)
+            self._backups[path] = "user-allowed-without-backup"
+            msg = f"Backup FAILED for {path} ({exc}); user allowed editing without a backup."
+            self._transcript("system", msg)
+            self._event("backup_failed", source=path, error=str(exc))
+            return
+        self._backups[path] = str(dest)
+        msg = (
+            f"Backup created before first edit: {dest}. "
+            "Unsaved changes in Blender are NOT in that copy (it is the .blend file on disk)."
+        )
+        self._transcript("system", msg)
+        try:
+            get_logger().info("backup created source=%s backup=%s dirty=%s", path, dest, status.get("is_dirty"))
+        except Exception:
+            pass
+        self._event("backup", source=path, backup=str(dest), dirty=status.get("is_dirty"))
+
     def _safety_confirm(self, decision, action: Action) -> None:
         if decision.blocked:
             raise SafetyAbort(f"BLOCKED by the safety gate: {decision.reason} No input was sent.")
@@ -1946,6 +1995,9 @@ class Agent:
                 self._batch_feedback.append(f"Action {name} is not executable.")
                 break
 
+            # Back up a saved .blend on disk before its first edit (2.3).
+            if name in ("click", "double_click", "right_click", "drag", "scroll", "key", "hotkey", "type", "sequence"):
+                self._ensure_backup_before_edit(action, self._fresh_status(0.3))
             # Focus Blender (retry) before any input; if Windows refuses, pause
             # and tell the user without spending a model turn.
             self._ensure_input_focus()

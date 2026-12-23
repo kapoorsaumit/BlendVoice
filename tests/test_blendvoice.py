@@ -1600,6 +1600,67 @@ def test_undo_only_after_latest_real_scene_change_was_ours(monkeypatch):
     assert not any(e[0] == "key_down" and e[1] == "control" for e in b.events)
 
 
+def test_backup_saved_blend_before_first_edit_and_failure_asks(tmp_path, monkeypatch):
+    from blendvoice import agent as AM
+    from blendvoice import actions as A
+    from blendvoice.config import Config
+
+    blend = tmp_path / "chapel.blend"
+    blend.write_bytes(b"BLENDER-v279-saved-file-content")
+    transcripts = []
+    confirms = []
+
+    class CB(AM.Callbacks):
+        def on_transcript(self, role, text):
+            transcripts.append((role, text))
+
+        def confirm(self, q):
+            confirms.append(q)
+            return False
+
+    cfg = Config(data_dir=tmp_path / "data")
+    cb = CB()
+    ag = AM.Agent(cfg, cb, adapter=MA.VisionAdapter("m", "k", "https://x"))
+    action = A.parse_actions('{"action":"key","key":"tab"}').actions[0]
+    status = sample_status()
+    status["filepath"] = str(blend)
+    status["is_dirty"] = True
+    ag._ensure_backup_before_edit(action, status)
+    backups = list((tmp_path / "data" / "backups").glob("chapel-*.blend"))
+    assert len(backups) == 1 and backups[0].read_bytes() == blend.read_bytes()
+    joined = " ".join(t for _, t in transcripts)
+    assert "Backup created" in joined and str(backups[0]) in joined
+    assert "unsaved changes" in joined.lower() and "not in that copy" in joined.lower()
+    # only once per saved file per session
+    ag._ensure_backup_before_edit(action, status)
+    assert len(list((tmp_path / "data" / "backups").glob("chapel-*.blend"))) == 1
+    # untitled/unsaved scene has no disk file -> nothing to copy
+    st_unsaved = sample_status()
+    st_unsaved["filepath"] = ""
+    ag2 = AM.Agent(Config(data_dir=tmp_path / "data2"), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    ag2._ensure_backup_before_edit(action, st_unsaved)
+    assert not (tmp_path / "data2").exists()
+    # copy failure asks before editing; denial aborts; consent records the warning
+    missing = sample_status()
+    missing["filepath"] = str(tmp_path / "missing.blend")
+    ag3 = AM.Agent(Config(data_dir=tmp_path / "data3"), CB(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    with pytest.raises(AM.SafetyAbort):
+        ag3._ensure_backup_before_edit(action, missing)
+    assert confirms and "backup failed" in confirms[0].lower()
+    assert not (tmp_path / "data3" / "backups").exists()
+
+    class Yes(CB):
+        def confirm(self, q):
+            confirms.append(q)
+            return True
+
+    ag4 = AM.Agent(Config(data_dir=tmp_path / "data3"), Yes(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    monkeypatch.setattr(AM, "focus_window", lambda hwnd: True)
+    ag4._ensure_backup_before_edit(action, missing)
+    assert ag4._backups[str(tmp_path / "missing.blend")] == "user-allowed-without-backup"
+    assert any("FAILED" in t for _, t in transcripts)
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config

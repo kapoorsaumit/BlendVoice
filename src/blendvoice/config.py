@@ -96,3 +96,8 @@ class Config:
     @property
     def runs_dir(self) -> Path:
         return self.data_dir / "runs"
+
+    @property
+    def backup_dir(self) -> Path:
+        env = os.environ.get("BLENDVOICE_BACKUP_DIR", "").strip()
+        return Path(env) if env else self.data_dir / "backups"
