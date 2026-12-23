@@ -21,10 +21,10 @@ import ctypes
 import ctypes.wintypes
 import math
 import queue
+import re
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox
 
 from .agent import TERMINAL, Agent, Callbacks
 from .config import Config
@@ -47,6 +47,7 @@ TEAL = "#35d6c3"
 FONT = "Segoe UI"
 TRANSPARENT = "#010203"  # chroma key: pixels of this colour are click-through
 TYPE_MS = 12
+CONFIRM_TIMEOUT_S = 30.0  # no answer / close / Stop all mean NO
 
 _VK = {
     "alt": 0x12, "option": 0x12, "menu": 0x12,
@@ -56,6 +57,35 @@ _VK = {
     "escape": 0x1B,
     **{f"f{i}": 0x6F + i for i in range(1, 13)},
 }
+
+
+def parse_confirm_answer(text: str) -> bool | None:
+    """Yes/No from typed or spoken text; None when it is not an answer."""
+    s = " ".join(str(text or "").strip().lower().split())
+    if not s:
+        return None
+    s = s.strip(" .,!?;:\"'")
+    word = re.split(r"[\s,.;!?]+", s)[0] if s else ""
+    if word in ("yes", "y", "yeah", "yep", "ok", "okay", "sure", "confirm", "allow", "haan", "ha", "go", "proceed"):
+        return True
+    if word in ("no", "n", "nope", "nah", "cancel", "deny", "reject", "stop", "nahi", "nai"):
+        return False
+    return None
+
+
+def resolve_confirm(box: dict, allowed: bool) -> bool:
+    """Resolve a pending confirmation once; later answers/closes are ignored."""
+    if not isinstance(box, dict) or box.get("answered"):
+        return False
+    box["answered"] = True
+    box["result"] = bool(allowed)
+    ev = box.get("event")
+    if ev is not None:
+        try:
+            ev.set()
+        except Exception:
+            pass
+    return True
 
 
 def overlay_rect(screen_w: int, screen_h: int, expanded: bool, scale: float = 1.0) -> tuple[int, int, int, int]:
@@ -542,6 +572,8 @@ class BlendVoiceUI:
         text = " ".join(text.split())
         if not text:
             return
+        if self._maybe_answer_confirm(text):
+            return
         if not self.config.api_key() and self.agent.state in TERMINAL:
             self._set_sub("No API key — set BLENDVOICE_API_KEY", AMBER)
             self.detail_var.set("No API key found. Set DEEPSEEK_API_KEY or BLENDVOICE_API_KEY in the environment and restart BlendVoice.")
@@ -650,23 +682,131 @@ class BlendVoiceUI:
 
     # ------------------------------------------------------------------ confirmations
     def _confirm_from_worker(self, question: str) -> bool:
-        box: dict = {"event": threading.Event(), "result": False}
+        box: dict = {"event": threading.Event(), "result": False, "answered": False}
         self.q.put(("confirm", question, box))
         while not box["event"].wait(0.15):
             if self.agent._stop_event.is_set():
+                resolve_confirm(box, False)  # Stop closes the dialog and means NO
                 return False
         return bool(box["result"])
 
-    def _ask_user(self, question: str, box: dict) -> None:
+    def _maybe_answer_confirm(self, text: str) -> bool:
+        box = getattr(self, "_confirm_box", None)
+        if not isinstance(box, dict) or box.get("answered"):
+            return False
+        ans = parse_confirm_answer(text)
+        if ans is None:
+            return False
+        resolve_confirm(box, ans)
+        self._event_confirm_answered(box)
+        return True
+
+    def _event_confirm_answered(self, box: dict) -> None:
         try:
-            box["result"] = bool(messagebox.askyesno("BlendVoice — confirm", question, parent=self.root, icon="warning"))
-        except Exception:
-            box["result"] = False
-        try:
-            get_logger().info("confirm dialog answered=%s question=%s", box["result"], " ".join(str(question).split())[:160])
+            get_logger().info("confirm dialog answered=%s question=%s", box.get("result"), " ".join(str(box.get("question", "")).split())[:160])
         except Exception:
             pass
-        box["event"].set()
+
+    def _close_confirm_dialog(self, box: dict) -> None:
+        dlg = box.get("dialog") if isinstance(box, dict) else None
+        if dlg is not None:
+            try:
+                dlg.destroy()
+            except Exception:
+                pass
+        if isinstance(box, dict):
+            box["dialog"] = None
+            if getattr(self, "_confirm_box", None) is box:
+                self._confirm_box = None
+
+    def _ask_user(self, question: str, box: dict) -> None:
+        """Non-blocking Tk dialog answered by Yes/No button, typed or spoken
+        yes/no. Closing, Stop or timeout all mean NO."""
+        prev = getattr(self, "_confirm_box", None)
+        if isinstance(prev, dict) and not prev.get("answered"):
+            resolve_confirm(prev, False)  # a new question cancels the old one
+        box.setdefault("event", threading.Event())
+        box.setdefault("result", False)
+        box["answered"] = False
+        box["question"] = str(question)
+        box["dialog"] = None
+        self._confirm_box = box
+        try:
+            dlg = tk.Toplevel(self.root)
+            dlg.title("BlendVoice — confirm")
+            try:
+                dlg.attributes("-topmost", True)
+            except Exception:
+                pass
+            dlg.configure(bg=BG, padx=14, pady=12)
+            box["dialog"] = dlg
+            tk.Label(
+                dlg, text=str(question), bg=BG, fg=FG, justify="left", anchor="w", wraplength=420, font=(FONT, 10),
+            ).pack(fill="x")
+            row = tk.Frame(dlg, bg=BG, pady=8)
+            row.pack(fill="x")
+            yes_btn = tk.Button(row, text="Yes", width=8, command=lambda: self._answer_confirm(box, True), bg="#245a3a", fg="#eafff0", relief="flat", cursor="hand2")
+            yes_btn.pack(side="left")
+            no_btn = tk.Button(row, text="No", width=8, command=lambda: self._answer_confirm(box, False), bg="#5a2226", fg="#ffd9d9", relief="flat", cursor="hand2")
+            no_btn.pack(side="left", padx=(8, 0))
+            ans_var = tk.StringVar()
+
+            def _on_dialog_return(_e=None):
+                a = parse_confirm_answer(ans_var.get())
+                if a is not None:
+                    self._answer_confirm(box, a)
+                return "break"
+
+            ent = tk.Entry(dlg, textvariable=ans_var, bg=PANEL, fg=FG, insertbackground=FG, relief="flat", font=(FONT, 10))
+            ent.pack(fill="x", ipady=4)
+            ent.bind("<Return>", _on_dialog_return)
+            tk.Label(dlg, text="Click Yes/No, type yes/no here or in the chat box, or just say yes/no.", bg=BG, fg=GREY, font=(FONT, 8), wraplength=420, justify="left").pack(fill="x", pady=(6, 0))
+            dlg.protocol("WM_DELETE_WINDOW", lambda: self._answer_confirm(box, False))
+            dlg.after(int(CONFIRM_TIMEOUT_S * 1000), lambda: self._timeout_confirm(box))
+            dlg.after(100, lambda: self._watch_confirm(box))
+            try:
+                dlg.update_idletasks()
+                sw = dlg.winfo_screenwidth()
+                x = max(0, (sw - dlg.winfo_width()) // 2)
+                dlg.geometry(f"+{x}+120")
+                ent.focus_set()
+            except Exception:
+                pass
+        except Exception as exc:
+            resolve_confirm(box, False)
+            self._close_confirm_dialog(box)
+            try:
+                get_logger().warning("confirm dialog failed: %s", exc)
+            except Exception:
+                pass
+
+    def _answer_confirm(self, box: dict, allowed: bool) -> None:
+        if resolve_confirm(box, allowed):
+            self._event_confirm_answered(box)
+        self._close_confirm_dialog(box)
+
+    def _timeout_confirm(self, box: dict) -> None:
+        if resolve_confirm(box, False):
+            try:
+                get_logger().info("confirm dialog timed out after %ss -> NO", CONFIRM_TIMEOUT_S)
+            except Exception:
+                pass
+        self._close_confirm_dialog(box)
+
+    def _watch_confirm(self, box: dict) -> None:
+        if box.get("event") is not None and box["event"].is_set():
+            self._close_confirm_dialog(box)
+            return
+        if self.agent._stop_event.is_set():
+            resolve_confirm(box, False)
+            self._close_confirm_dialog(box)
+            return
+        dlg = box.get("dialog")
+        if dlg is not None:
+            try:
+                dlg.after(100, lambda: self._watch_confirm(box))
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------ queue pump
     def _poll_queue(self) -> None:
@@ -704,7 +844,9 @@ class BlendVoiceUI:
                     self._ask_user(str(item[1]), item[2])
                 elif kind == "voice_text":
                     text = str(item[1] or "").strip()
-                    if text:
+                    if text and self._maybe_answer_confirm(text):
+                        pass
+                    elif text:
                         # agent.submit_text() logs the "You: ..." transcript line itself;
                         # no extra chat line here (it used to appear twice).
                         if not self.config.api_key() and self.agent.state in TERMINAL:

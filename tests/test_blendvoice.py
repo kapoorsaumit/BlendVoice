@@ -1661,6 +1661,54 @@ def test_backup_saved_blend_before_first_edit_and_failure_asks(tmp_path, monkeyp
     assert any("FAILED" in t for _, t in transcripts)
 
 
+def test_confirm_accepts_button_typed_and_voice_yes_no_and_means_no_on_close_timeout_stop():
+    import threading
+    from types import SimpleNamespace
+    from blendvoice import ui as UI
+
+    for text, exp in (("yes", True), ("Yes.", True), ("yep", True), ("no", False), ("NO!", False),
+                      ("no, the other one", False), ("maybe", None), ("", None), ("do it", None)):
+        assert UI.parse_confirm_answer(text) is exp, text
+
+    # typed / spoken yes or no resolves the pending confirmation (button calls resolve_confirm too)
+    box = {"event": threading.Event(), "result": False, "answered": False}
+    dummy = SimpleNamespace(_confirm_box=box, _event_confirm_answered=lambda b: None)
+    assert UI.BlendVoiceUI._maybe_answer_confirm(dummy, "maybe") is False and not box["event"].is_set()
+    assert UI.BlendVoiceUI._maybe_answer_confirm(dummy, "yes") is True
+    assert box["event"].is_set() and box["result"] is True and box["answered"] is True
+    # a second answer after resolution is ignored
+    assert UI.resolve_confirm(box, False) is False and box["result"] is True
+    box2 = {"event": threading.Event(), "result": True, "answered": False}
+    dummy2 = SimpleNamespace(_confirm_box=box2, _event_confirm_answered=lambda b: None)
+    assert UI.BlendVoiceUI._maybe_answer_confirm(dummy2, "no") is True
+    assert box2["result"] is False
+    # closing the dialog = no; timeout = no; Stop = no
+    box3 = {"event": threading.Event(), "result": True, "answered": False, "dialog": None}
+    closed = []
+    d3 = SimpleNamespace(_close_confirm_dialog=lambda b: closed.append(b), _event_confirm_answered=lambda b: None)
+    UI.BlendVoiceUI._answer_confirm(d3, box3, False)  # window close / No button path
+    assert box3["result"] is False and box3["event"].is_set() and closed
+    box4 = {"event": threading.Event(), "result": True, "answered": False, "dialog": None}
+    d4 = SimpleNamespace(_close_confirm_dialog=lambda b: closed.append(b))
+    UI.BlendVoiceUI._timeout_confirm(d4, box4)
+    assert box4["result"] is False and box4["event"].is_set()
+    # Stop while dialog open closes it as NO
+    box5 = {"event": threading.Event(), "result": True, "answered": False, "dialog": None}
+    d5 = SimpleNamespace(
+        agent=SimpleNamespace(_stop_event=threading.Event()),
+        _close_confirm_dialog=lambda b: closed.append(b),
+    )
+    d5.agent._stop_event.set()
+    UI.BlendVoiceUI._watch_confirm(d5, box5)
+    assert box5["result"] is False and box5["event"].is_set()
+    # _confirm_from_worker returns False immediately on Stop instead of waiting for a dialog
+    import queue as _q
+    stop_ev = threading.Event(); stop_ev.set()
+    d6 = SimpleNamespace(q=_q.Queue(), agent=SimpleNamespace(_stop_event=stop_ev))
+    assert UI.BlendVoiceUI._confirm_from_worker(d6, "Delete?") is False
+    assert UI.CONFIRM_TIMEOUT_S > 0
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config
