@@ -336,7 +336,7 @@ def test_prop_skills_loaded_and_selected():
     assert "prop-modeling" in picked2
     # the skill text carries the measured Chapel prop sizes and the verified flow
     chapel = [s for s in skills if s.name == "chapel-props"][0]
-    assert "0.19" in chapel.body and "162,54" in chapel.body
+    assert "0.19" in chapel.body and "materials.md" in chapel.body and "Maximize-Area route" not in chapel.body
     prop = [s for s in skills if s.name == "prop-modeling"][0]
     assert "Add Cylinder" in prop.body and "2,984" in prop.body
 
@@ -1014,6 +1014,10 @@ def test_materials_workflow_no_maximize_area_route():
     mat = skills["materials"].body
     assert "Restore" in mat and "Back to Previous" in mat
     assert "Use **Maximize Area**" not in mat
+    for name in ("house", "chapel-props", "prop-modeling"):
+        body = skills[name].body
+        assert "Maximize-Area route" not in body and "Maximize Area\" → `key return`" not in body
+        assert "never maximize" in body.lower() or "never\n  maximize" in body.lower()
     assert "(162,54)" not in mat and "162,54" not in mat
     # prompt material section must not tell the model to maximize Properties
     p = PR.BASE_PROMPT

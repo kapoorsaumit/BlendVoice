@@ -16,9 +16,10 @@ right after `Add ...`, then coloured immediately (it is the active object):
   → `click` Hex (896,620) → wait → `look`
 - colour turn B: `click` hex field (881,674) → `ctrl+a` → `type` hex → `return`
   → `click` Properties label (897,846) → `look`
-- Materials must already be on the Material tab: if not, Maximize-Area route
-  first (pointer 930,500 → `space` → "Maximize Area" → `return` → click (162,54)
-  → `space` → "Maximize Area" → `return`). It stays there for the rest of the build.
+- Materials must already be on the Material tab: if not, use the short normal-layout
+  `materials.md` flow (scroll the narrow Properties tab row, click the sphere icon
+  where the screenshot shows it, check helper `PROPERTIES TAB: MATERIAL`). Never
+  maximize Properties.
 - `shift+d`, `escape`, `g <axis> <n> return` duplicates a finished, coloured part.
 
 ## 08_Lantern — target 0.19 × 0.17 × 0.42 (iron + amber glass + candle)

@@ -28,18 +28,16 @@ SOME selected: `key a` twice (first deselects, second selects all); ALL
 selected: nothing. NEVER use Alt+A in 2.79: Alt+A is Play Animation and starts
 timeline playback; if playback starts, press `escape` to stop it.
 
-## READ FIRST: colours — get to the Material tab the robust way (verified in real 2.79)
-1. Move the pointer over the Properties editor (≈ 930,500) → `key space` → type
-   "Maximize Area" → `key return` → `look`. Properties now fills the window.
-2. `click` the sphere **Material** tab at ≈ (162,54) → `look`; the helper shows
-   `PROPERTIES TAB: MATERIAL`.
-3. Restore the layout IMMEDIATELY: pointer over the Properties area → `key space` → type
-   "Maximize Area" → `key return` → `look` (the five editors are back, no
-   LAYOUT WARNING, and the Material context stays open). Read the screenshot: a
-   "Back to Previous" button at top-left means the layout is still maximized -
-   do not continue with the narrow-panel numbers until it is gone (or find the
-   controls in the screenshot instead).
-4. In the restored narrow panel: only if the object is NEW (helper
+## READ FIRST: colours — Material tab in the normal layout (no maximize)
+1. If helper shows `MAXIMIZED AREA`/`LAYOUT WARNING`, restore the normal five-editor
+   layout FIRST (click "Back to Previous" top-left) and `look`. NEVER maximize
+   Properties to reach Material.
+2. In the narrow Properties editor scroll the tab row at ≈ (930,207) with dy −2 a
+   few times until the sphere Material icon is visible, `click` it where the
+   screenshot shows it, and `look` for helper `PROPERTIES TAB: MATERIAL`. If two
+   clicks on the same spot change nothing, read the helper's open tab and find the
+   sphere icon in the screenshot (see `materials.md`).
+3. In the restored narrow panel: only if the object is NEW (helper
    `materials=[]`): `click` **New** (≈ 934,412), `wait_until_changed`. The
    startup Cube already has a material — do NOT click New there (that position
    is then the unlink X).
