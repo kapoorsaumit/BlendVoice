@@ -79,6 +79,32 @@ _TASK_VERBS = {
 
 _ADDITIVE_TEXT_PREFIXES = ("add ", "duplicate", "extrude", "copy ", "paste", "instance")
 
+_VIEW_KEYS = {
+    "numpad0", "numpad1", "numpad2", "numpad3", "numpad4", "numpad5", "numpad6", "numpad7",
+    "numpad8", "numpad9", "numpadperiod", "numpadadd", "numpadsubtract", "numpadmultiply",
+    "z", "home", "end", "pageup", "pagedown",
+}
+
+
+def _is_view_only_action(action: Action) -> bool:
+    """View/navigation actions whose result is only visible in pixels (scene
+    facts stay unchanged); helper-diff no-change checks must not flag them."""
+    name = action.name
+    if name == "look":
+        return True
+    if name in ("scroll", "move", "click", "double_click", "right_click", "drag", "type"):
+        return True
+    if name == "key":
+        k = str(action.args.get("key", "")).lower()
+        return k in _VIEW_KEYS or k in ("space", "escape")
+    if name == "hotkey":
+        keys = [str(k).lower() for k in (action.args.get("keys") or [])]
+        return keys in (["shift", "z"], ["control", "space"], ["shift", "space"])
+    if name == "sequence":
+        subs = flatten_sequence(action)
+        return bool(subs) and all(_is_view_only_action(s) for s in subs)
+    return False
+
 
 def _is_additive_batch(text: str) -> bool:
     """True when replaying this batch would stack duplicate geometry.
@@ -112,6 +138,14 @@ def _is_additive_batch(text: str) -> bool:
             if "shift" in keys and any(k in ("d", "a") for k in keys):
                 return True
     return False
+
+
+def batch_failure_key(actions: list[Action]) -> str:
+    """Failure-tracker key built from the WHOLE action batch including typed text."""
+    try:
+        return "|".join(a.to_json() for a in actions)[:300]
+    except Exception:
+        return "|".join(str(a.brief()) for a in actions)[:300]
 
 
 def _looks_like_new_task(text: str, question: str = "") -> bool:
@@ -375,6 +409,14 @@ class Agent:
         self._last_input_at = 0.0
         self._input_was_undo = False
         self._backups: dict[str, str] = {}
+        self._last_helper_stale = False
+        self._batch_fact_changed = False
+        self._batch_fact_nothing = False
+        self._batch_view_only = True
+        self._batch_input_sent = False
+        self._batch_created_object = False
+        self._last_batch_sent_sig = ""
+        self._last_batch_created_sig = ""
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -508,6 +550,14 @@ class Agent:
         self._last_input_at = 0.0
         self._input_was_undo = False
         self._backups = {}
+        self._last_helper_stale = False
+        self._batch_fact_changed = False
+        self._batch_fact_nothing = False
+        self._batch_view_only = True
+        self._batch_input_sent = False
+        self._batch_created_object = False
+        self._last_batch_sent_sig = ""
+        self._last_batch_created_sig = ""
 
     def _queue_user(self, text: str) -> None:
         with self._lock:
@@ -875,6 +925,26 @@ class Agent:
                 return None if after_ts is not None else s
             time.sleep(0.04)
 
+    def _fresh_for_turn(self, max_wait: float = 0.6) -> dict | None:
+        """Helper payload only if written after the last input (with a short
+        timeout); otherwise None = stale/unavailable."""
+        after = self._last_input_at if self._last_input_at else None
+        if after is None:
+            st = self._fresh_status(max_wait)
+        else:
+            try:
+                st = self._fresh_status(max_wait, after_ts=after)
+            except TypeError:
+                st = self._fresh_status(max_wait)
+        if st is not None and after is not None:
+            try:
+                if float(st.get("timestamp", 0)) < after - 0.03:
+                    st = None
+            except Exception:
+                st = None
+        self._last_helper_stale = bool(st is None and after is not None)
+        return st
+
     # ------------------------------------------------------------------ Blender launch
     def _wait_for_window(self, timeout: float) -> BlenderWindow | None:
         deadline = time.monotonic() + timeout
@@ -1087,13 +1157,22 @@ class Agent:
                         self._prev_frame = frame
                         self._prev_change_sig = ""
                         self._prev_change_desc = ""
-                        status = self._fresh_status(0.5)
+                        status = self._fresh_for_turn(0.6)
                         if self._baseline_objects is None and status:
                             self._baseline_objects = snapshot_objects(status)
                             self._baseline_names = set(self._baseline_objects)
                             self._session_created = set()
+                        if status is None and self._last_input_at:
+                            self._observe_scene_status(None)
                         self._observe_scene_status(status)
-                        helper_txt = summarize(status)
+                        helper_txt = summarize(
+                            status,
+                            note=(
+                                "STALE: helper wrote nothing after the last input within the timeout; "
+                                "treat helper facts as stale — use the fresh screenshot and verify."
+                                if status is None and self._last_input_at else ""
+                            ),
+                        )
                         obs = observation_text(
                             task=self.task,
                             turn=min(self.turn + 1, self.max_turns),
@@ -1151,13 +1230,22 @@ class Agent:
                         self._prev_frame = frame
                         self._prev_change_sig = ""
                         self._prev_change_desc = ""
-                        status = self._fresh_status(0.6)
+                        status = self._fresh_for_turn(0.6)
                         if self._baseline_objects is None and status:
                             self._baseline_objects = snapshot_objects(status)
                             self._baseline_names = set(self._baseline_objects)
                             self._session_created = set()
+                        if status is None and self._last_input_at:
+                            self._observe_scene_status(None)
                         self._observe_scene_status(status)
-                        helper_txt = summarize(status)
+                        helper_txt = summarize(
+                            status,
+                            note=(
+                                "STALE: helper wrote nothing after the last input within the timeout; "
+                                "treat helper facts as stale — use the fresh screenshot and verify."
+                                if status is None and self._last_input_at else ""
+                            ),
+                        )
                         obs = observation_text(
                             task=self.task,
                             turn=self.turn + 1,
@@ -1304,7 +1392,8 @@ class Agent:
                                 "Your last 4 replies were IDENTICAL and produced no progress. The same attempt failed"
                                 " 3 times; stopping and reporting.",
                             )
-                        if additive:
+                        already_created = self._repeated_add_should_block(text, sig)
+                        if additive and already_created:
                             feedback.append(
                                 f"BLOCKED: your last {self._reply_repeat + 1} replies were IDENTICAL and that batch CREATES OBJECTS "
                                 "(it already ran - its result is in the screenshot). Sending it again would stack a DUPLICATE copy "
@@ -1318,6 +1407,10 @@ class Agent:
                                     "because it would create duplicate geometry."
                                 )
                             continue
+                        if additive:
+                            feedback.append(
+                                "Note: your reply repeated the creating batch, but the previous attempt was NOT sent or created no object, so it is allowed to run this time."
+                            )
                         feedback.append(
                             f"Your last {self._reply_repeat + 1} replies were IDENTICAL, so the identical batch is"
                             " executed once more. If the next screenshot shows no result, CHANGE METHOD: different"
@@ -1364,23 +1457,37 @@ class Agent:
                     except RunStopped:
                         raise
                     feedback.extend(self._batch_feedback)
+                    self._last_batch_sent_sig = sig if self._batch_input_sent else ""
+                    self._last_batch_created_sig = sig if (sig and self._batch_input_sent and self._batch_created_object) else ""
                     # ---- did the batch visibly change anything? Compare the frame
                     # captured BEFORE the batch with the fresh look frame AFTER it.
                     # Small hover highlights (<0.12% of pixels) are ignored.
-                    if self._looked_after and self._batch_sig and self._frame is not None:
-                        if not frame_changed(frame.img, self._frame.img, fraction=0.0012):
-                            note = self._failure.record(
-                                "nochange:" + self._batch_sig,
-                                f"No visible change after {self._batch_desc}.",
+                    helper_fresh_facts = (not self._last_helper_stale) and (self._batch_fact_changed or self._batch_fact_nothing)
+                    use_pixels = self._batch_view_only or not helper_fresh_facts
+                    nochange_now = False
+                    pixel_changed = False
+                    if (not use_pixels) and (not self._batch_fact_changed) and self._batch_fact_nothing:
+                        # Helper facts (not pixels) verify that the edit changed nothing.
+                        nochange_now = True
+                    elif self._looked_after and self._batch_sig and self._frame is not None and use_pixels:
+                        pixel_changed = frame_changed(frame.img, self._frame.img, fraction=0.0012)
+                        if not pixel_changed:
+                            nochange_now = True
+                    if not nochange_now and (self._batch_fact_changed or pixel_changed):
+                        self._failure.reset()  # verified progress resets the failure count
+                    if nochange_now:
+                        note = self._failure.record(
+                            "nochange:" + self._batch_sig,
+                            f"No visible change after {self._batch_desc}.",
+                        )
+                        feedback.append(note.message)
+                        self._event("failure", key=note.key, level=note.level)
+                        if note.level >= 3:
+                            raise RunStopped("stopped", note.message)
+                        if note.level >= 2:
+                            self._issue = (
+                                f"No visible change after {self._batch_desc} (attempt {note.level} in a row)."
                             )
-                            feedback.append(note.message)
-                            self._event("failure", key=note.key, level=note.level)
-                            if note.level >= 3:
-                                raise RunStopped("stopped", note.message)
-                            if note.level >= 2:
-                                self._issue = (
-                                    f"No visible change after {self._batch_desc} (attempt {note.level} in a row)."
-                                )
                     self._prev_change_sig = ""
                     self._prev_change_desc = ""
                     self._prev_frame = self._frame if self._looked_after else frame
@@ -1638,13 +1745,23 @@ class Agent:
         except TypeError:
             return self._fresh_status(0.35)
 
-    def _refresh_session_created(self, input_pending: bool = True) -> None:
+    def _refresh_session_created(self, input_pending: bool = True) -> dict | None:
         try:
             st = self._fresh_after_input()
         except StopRequested:
             raise
         except Exception:
             st = None
+        if input_pending:
+            self._last_helper_stale = st is None
+            if st is None:
+                try:
+                    self._batch_feedback.append(
+                        "HELPER FACTS: STALE/UNAVAILABLE — the helper did not write after the last input within ~0.9 s; do not trust old helper facts, look/verify."
+                    )
+                except Exception:
+                    pass
+                self._event("helper_stale", where="after_input")
         self._track_session_objects(st)
         if self._input_was_undo:
             self._input_was_undo = False
@@ -1652,11 +1769,22 @@ class Agent:
             if fp is not None:
                 self._scene_fp = fp
             self._pending_agent_change = False
-            return
+            return st
         if input_pending and st is not None:
             self._observe_scene_status(st, input_pending=True)
         elif st is not None:
             self._observe_scene_status(st, input_pending=False)
+        return st
+
+    def _repeated_add_should_block(self, text: str, sig: str) -> bool:
+        """Block a repeated creating batch only if the previous identical batch
+        was really sent AND actually created an object (3.3)."""
+        return bool(
+            _is_additive_batch(text)
+            and sig
+            and self._last_batch_sent_sig == sig
+            and self._last_batch_created_sig == sig
+        )
 
     @staticmethod
     def _is_undo_keys(keys: list[str]) -> bool:
@@ -1786,7 +1914,7 @@ class Agent:
 
     def _pre_input_safety(self, action: Action, axis_constraint: bool = False) -> None:
         """Safety check with fresh helper facts right before a sequence key."""
-        status = self._fresh_status(0.3)
+        status = self._fresh_for_turn(0.35)
         self._track_session_objects(status)
         decision = check_action(action, self._gate_context(status, axis_constraint=axis_constraint))
         if not decision.allowed:
@@ -1847,6 +1975,11 @@ class Agent:
     def _execute_batch(self, actions: list[Action], frame: Frame, verifying: bool = False) -> Action | None:
         self._batch_feedback = []
         self._batch_had_change = False
+        self._batch_fact_changed = False
+        self._batch_fact_nothing = False
+        self._batch_view_only = True
+        self._batch_input_sent = False
+        self._batch_created_object = False
         self._batch_sig = ""
         self._batch_desc = ""
         self._looked_after = False
@@ -1943,9 +2076,11 @@ class Agent:
                 break
 
             # ---- safety gate with fresh helper facts
-            status = self._fresh_status(0.4)
+            status = self._fresh_for_turn(0.4)
             self._track_session_objects(status)
             self._observe_scene_status(status)
+            if not _is_view_only_action(action):
+                self._batch_view_only = False
             axis_constraint = bool(
                 name == "key" and str(action.args.get("key", "")).lower() in ("x", "y", "z") and self._axis_pending
             )
@@ -2029,8 +2164,28 @@ class Agent:
                 if note.level >= 2:
                     self._issue = f"Input failed for {action.brief()}: {exc}. Nothing was sent."
                 break
+            self._batch_input_sent = True
             self._update_axis_pending(action)
-            self._refresh_session_created(input_pending=True)
+            post_status = self._refresh_session_created(input_pending=True)
+            view_only = _is_view_only_action(action)
+            if status is not None and post_status is not None:
+                fdiff = diff_status(status, post_status)
+                self._batch_feedback.append(f"HELPER FACTS: {fdiff}")
+                self._event("helper_facts", diff=fdiff)
+                before_names = {str(o.get("name")) for o in (status.get("scene_objects") or []) if isinstance(o, dict)}
+                after_names = {str(o.get("name")) for o in (post_status.get("scene_objects") or []) if isinstance(o, dict)}
+                if after_names - before_names:
+                    self._batch_created_object = True
+                    self._batch_fact_changed = True
+                if not view_only:
+                    if fdiff in ("NOTHING CHANGED", "no helper facts to compare"):
+                        self._batch_fact_nothing = True
+                    else:
+                        self._batch_fact_changed = True
+            elif not view_only and post_status is None:
+                self._batch_feedback.append(
+                    "HELPER FACTS: STALE — no helper write after this input; use the screenshot to check the result."
+                )
             if self._current_action_changes and name not in ("move", "wait_until_changed"):
                 # The last change is now the assistant's (undo becomes allowed
                 # until the user takes over again).
@@ -2054,6 +2209,10 @@ class Agent:
                         self._batch_feedback.append(pfb)
                         self._event("properties_fact", message=pfb)
             self._try_sleep(0.09)
+        if actions:
+            self._batch_sig = batch_failure_key(actions)
+            if not self._batch_desc:
+                self._batch_desc = " ; ".join(a.brief() for a in actions)[:160]
         return terminal
 
     def _try_sleep(self, seconds: float) -> None:
@@ -2199,6 +2358,8 @@ class Agent:
                     elif k in ("x", "y", "z", "escape", "return"):
                         axis_pending = False
                     c.key(sub.args["key"], hold_ms=sub.args.get("hold_ms", 30))
+                    self._last_input_at = time.time()
+                    self._pending_agent_change = True
                 else:
                     axis_pending = False
                     self._pre_input_safety(sub)
@@ -2211,6 +2372,8 @@ class Agent:
                     c.hotkey(kkeys, hold_ms=sub.args.get("hold_ms", 35))
                     if undo:
                         self._after_undo(before_fp, was_ours)
+                    self._last_input_at = time.time()
+                    self._pending_agent_change = True
                 if i + 1 < len(a["keys"]):
                     self._try_sleep(0.035)
             self._axis_pending = bool(axis_pending)

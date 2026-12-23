@@ -1797,6 +1797,79 @@ def test_python_console_and_text_script_routes_blocked():
     assert S.check_type("Add Cube", c).allowed
 
 
+def test_stale_facts_after_last_input_timeout_and_fact_labels(monkeypatch):
+    import time
+    from types import SimpleNamespace
+    from blendvoice import agent as AM
+    from blendvoice import helper_status as HS
+    from blendvoice import actions as A
+    from blendvoice.config import Config
+
+    before = sample_status()
+    after = sample_status()
+    after["scene_objects"] = [o for o in after["scene_objects"] if o["name"] != "Cube"] + [
+        {"name": "Star", "type": "MESH", "location": [0, 0, 0], "dimensions": [1, 1, 0.3], "material_info": []}
+    ]
+    after["selected_objects"] = [{"name": "Star", "type": "MESH"}]
+    after["mode"] = "EDIT_MESH"
+    diff = HS.diff_status(before, after)
+    assert "CREATED: Star" in diff and "DELETED: Cube" in diff and "MODE: OBJECT -> EDIT_MESH" in diff and "SELECTION" in diff
+    assert HS.diff_status(after, after) == "NOTHING CHANGED"
+
+    ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    monkeypatch.setattr(ag, "_window", lambda: SimpleNamespace(pid=1))
+    old = dict(sample_status(), timestamp=time.time() - 5.0)
+    fresh = dict(sample_status(), timestamp=time.time() + 0.01)
+    monkeypatch.setattr(AM, "read_status", lambda **kw: old)
+    now = time.time()
+    assert ag._fresh_status(0.05, after_ts=now) is None  # written before the last input -> rejected
+    monkeypatch.setattr(AM, "read_status", lambda **kw: fresh)
+    st = ag._fresh_status(0.2, after_ts=now)
+    assert st is not None and float(st["timestamp"]) >= now
+
+    ag._last_input_at = now
+    monkeypatch.setattr(ag, "_fresh_status", lambda *a, **k: old)
+    assert ag._fresh_for_turn(0.05) is None and ag._last_helper_stale is True
+    monkeypatch.setattr(ag, "_fresh_status", lambda *a, **k: fresh)
+    assert ag._fresh_for_turn(0.05) is not None and ag._last_helper_stale is False
+
+    # pixel-only classification: view/UI actions vs scene edits
+    assert AM._is_view_only_action(A.parse_actions('{"action":"key","key":"numpad1"}').actions[0])
+    assert AM._is_view_only_action(A.parse_actions('{"action":"type","text":"Add Cube"}').actions[0])
+    assert AM._is_view_only_action(A.parse_actions('{"action":"click","x":1,"y":1}').actions[0])
+    assert not AM._is_view_only_action(A.parse_actions('{"action":"key","key":"tab"}').actions[0])
+    assert not AM._is_view_only_action(A.parse_actions('{"action":"key","key":"x"}').actions[0])
+
+
+def test_failure_key_uses_whole_batch_and_resets_after_progress():
+    from blendvoice import agent as AM
+    from blendvoice import actions as A
+    from blendvoice.config import Config
+
+    b1 = A.parse_actions('{"action":"key","key":"space"}\n{"action":"type","text":"Add Gear"}\n{"action":"key","key":"return"}').actions
+    b2 = A.parse_actions('{"action":"key","key":"space"}\n{"action":"type","text":"Add Star"}\n{"action":"key","key":"return"}').actions
+    k1, k2 = AM.batch_failure_key(b1), AM.batch_failure_key(b2)
+    assert k1 != k2 and "Add Gear" in k1 and "Add Star" in k2
+    assert k1 == AM.batch_failure_key(b1)
+
+    ft = AM.FailureTracker()
+    assert ft.record("k", "failed").level == 1
+    assert ft.record("k", "failed").level == 2
+    ft.reset()
+    assert ft.record("k", "failed").level == 1  # verified progress reset the count
+
+    # repeated Add retry is blocked only when previous identical batch was sent AND created an object
+    ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    text = '{"action":"type","text":"Add Cube"}'
+    sig = "type Add Cube"
+    assert ag._repeated_add_should_block(text, sig) is False  # never sent (e.g. FocusLost) -> retry allowed
+    ag._last_batch_sent_sig = sig
+    assert ag._repeated_add_should_block(text, sig) is False  # sent but created nothing -> retry allowed
+    ag._last_batch_created_sig = sig
+    assert ag._repeated_add_should_block(text, sig) is True  # sent AND created -> duplicate blocked
+    assert ag._repeated_add_should_block('{"action":"key","key":"tab"}', sig) is False
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config
