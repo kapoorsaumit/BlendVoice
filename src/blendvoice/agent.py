@@ -1926,7 +1926,7 @@ class Agent:
         if changes or created or deleted:
             self._event("session_record", record=self._session_record_text()[:300])
 
-    def _session_record_text(self) -> str:
+    def _session_record_text(self, include_skills: bool = True) -> str:
         rec = self._session_record
         parts: list[str] = []
         if rec.get("requests"):
@@ -1940,7 +1940,7 @@ class Agent:
             if rec.get("last_before") is not None or rec.get("last_after") is not None:
                 tail = f": {rec.get('last_before')} -> {rec.get('last_after')}"
             parts.append("last property changed: " + str(rec["last_property"]) + tail)
-        if rec.get("last_skills"):
+        if include_skills and rec.get("last_skills"):
             parts.append("last skills: " + ", ".join(rec["last_skills"]))
         if not parts:
             return ""
@@ -1953,7 +1953,7 @@ class Agent:
         return txt
 
     def _select_skills_for_turn(self) -> list:
-        context = (self._recent_notes + " " + self._session_record_text()).strip()
+        context = (self._recent_notes + " " + self._session_record_text(include_skills=False)).strip()
         skills = select_skills(
             self.task,
             context,

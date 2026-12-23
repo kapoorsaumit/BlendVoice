@@ -1912,6 +1912,11 @@ def test_session_record_carries_thickness_context_across_tasks_and_clears():
     ag._session_record["requests"].append("paint it gold material colour")
     names = [s.name for s in ag._select_skills_for_turn()]
     assert "materials" in names
+    # a fresh concrete request is not overridden by old context/last skills
+    ag.task = "Draw a 3D star."
+    ag._session_record["last_skills"] = ["add-transform", "navigation-views"]
+    names2 = [s.name for s in ag._select_skills_for_turn()]
+    assert "stars-gears" in names2 and "add-transform" not in names2
 
     # "new project" clears the short-term record
     ag._prepare_task_record("new project: draw a tree")
