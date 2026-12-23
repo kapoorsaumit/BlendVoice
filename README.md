@@ -320,30 +320,40 @@ no path for it — BlendVoice cannot type into other apps).
 ## 🎯 The bar
 
 Measured on this machine (Windows 11, 1366×768, Blender 2.79), **real Blender
-input, scripted planner** (no live model call — see *Honesty*). Live model runs
-need a `DEEPSEEK_API_KEY` and were not measured yet.
+input** — geometry rows with the *scripted planner* (no model call), the live
+rows end-to-end with Token Harbor's **free** `deepseek-v4.1-flash:free` (real
+Blender + real vision screenshots, cost $0.00).
 
 | Moment | Target | Measured |
 |:--|--:|:--:|
 | Stops when told | < 200 ms | ~30 ms (state) |
 | Simple cube (launch + add) | < 8 s | ~45 s incl. Blender cold start; ~6 turns |
 | Full 3D star (10-point, gold) | < 40 s | ~20 s, 15 turns |
-| 3D house (walls/roof/door/windows/chimney) | — | ~95 s, 33 turns |
-| Island map (water/island/mountain/river) | — | ~59 s, 21 turns |
-| Live model turn (vision reply, free tier) | < 3 s | ~2–6 s; "say hello" run: 3 turns / 19.8 s |
+| Bucket prop (scripted planner) | — | body, 2 bands, handle + hex colours set (helper-verified); captured view was not zoomed onto the 0.36 m prop |
+| 3D house (walls/roof/door/windows/chimney) | — | ~117 s, 39 turns (scripted) |
+| Island map (water/island/mountain/river) | — | ~59 s, 21 turns (scripted) |
+| Live model turn (vision reply, free tier) | < 3 s | ~4–6 s; "say hello" 3 turns / 19.8 s |
+| **Live model: house task** (3 walls, floor, door wall, bucket, broom, clothes) | — | **40 turns / 320 s / $0.00**, verified `done`; 21 objects, rough props, no colours |
 
-Above: geometry rows are measured with **real Blender input, scripted planner**
-(no live model call). The live row is measured end-to-end through Token Harbor's
-**free** `deepseek-v4.1-flash:free` (real Blender + real vision screenshots,
-cost $0.00). Voice (mic) end-to-end still pending a microphone test.
+- **Live model house task** (run `20261223-144030`, recording kept under the
+  run's `runs/` folder; copy in `review/checkpoint-4.md`): the model built the
+  floor slab, three side walls, a fourth wall with a door frame + panels, a
+  bucket cylinder on the floor and broom/cloth pieces, then claimed done; a
+  fresh-screenshot verification turn confirmed it and the run finished `done`.
+  It is honest but rough: some props ended up outside the walls, nothing was
+  coloured with materials, the rendered view shows dark lamp-shadow patches,
+  and the model spent several turns orbiting/zooming. The polished house, room
+  and bucket demos are the scripted-planner runs.
+- **Voice end-to-end** (mic → STT → model → Blender) still awaits a real
+  microphone test; the typed path above is fully live.
 
 ## 🗺 Roadmap
 
 - [x] **Base:** fork Freefall (MIT, pinned), audit, open Blender, add a cube, stop mid-action
-- [x] **Control:** shortcuts, typed numbers, operators, materials — star verified in real 2.79
+- [x] **Control:** shortcuts, typed numbers, operators, materials, Numpad view keys (`numpad1/3/7/5`, registered through the same input path) — star verified in real 2.79
 - [ ] **Voice:** push-to-talk, corrections, pause, takeover *(local STT verified with synthesized speech and the Alt+Space guard hook is verified; real-microphone capture and TTS still pending; typed live end-to-end verified via the free Token Harbor tier)*
 - [x] **Range:** house, island map, star/gear recipes with materials + text/Unicode typing
-- [x] **Hardening:** 57 unit tests, stop-mid-action gate, loop/cycle protection, self-repair turns, logs, fallback model, localhost bridge for the web input bar, one-command start
+- [x] **Hardening:** 69 unit tests, stop-mid-action gate, loop/cycle protection (identical creating batches are blocked so they cannot stack duplicate geometry), self-repair turns, logs, fallback model, localhost bridge for the web input bar, one-command start
 
 **Not promised:** detailed sculpting, characters and rigging. It will try, and it
 will warn you first.

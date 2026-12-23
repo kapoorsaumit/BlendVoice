@@ -282,7 +282,13 @@ def validate_action(name: str, raw: dict[str, Any]) -> Action:
         return Action(name, {"text": _text(a.get("text"), "text", 300)})
     if name == "done":
         summary = a.get("summary", a.get("text", "Done."))
-        return Action(name, {"summary": _text(summary, "summary", 600)})
+        # A long but valid summary must never fail the batch (live run: a 602-char
+        # summary was rejected by the old 600-char limit on the final turn). Accept
+        # up to 4000 chars and clip gently instead of erroring.
+        summary = _text(summary, "summary", 4000)
+        if len(summary) > 1200:
+            summary = summary[:1197].rstrip() + "..."
+        return Action(name, {"summary": summary})
     raise ValueError(f"unhandled action {name!r}")  # pragma: no cover
 
 

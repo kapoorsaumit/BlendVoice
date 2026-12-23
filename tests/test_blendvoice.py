@@ -765,6 +765,49 @@ def test_numpad_keys_accepted_and_registered(monkeypatch):
         assert VK_NAMES["numpad1"] == 0x61 and VK_NAMES["numpad7"] == 0x67 and VK_NAMES["numpadperiod"] == 0x6E
 
 
+def test_is_additive_batch_detection():
+    from blendvoice.agent import _is_additive_batch
+
+    add_batch = "\n".join(
+        [
+            '{"action":"move","x":430,"y":470}',
+            '{"action":"key","key":"space"}',
+            '{"action":"type","text":"Add Cube"}',
+            '{"action":"key","key":"return"}',
+            '{"action":"sequence","keys":["s","x","2","return"]}',
+            '{"action":"look"}',
+        ]
+    )
+    assert _is_additive_batch(add_batch)
+    assert _is_additive_batch('{"action":"key","key":"space"}\n{"action":"type","text":"Add Cylinder"}\n{"action":"key","key":"return"}')
+    assert _is_additive_batch('{"action":"type","text":"Duplicate Objects"}\n{"action":"look"}')
+    assert _is_additive_batch('{"action":"type","text":"Extrude Region"}\n{"action":"look"}')
+    assert _is_additive_batch('{"action":"hotkey","keys":["shift","d"]}\n{"action":"look"}')
+    assert _is_additive_batch('{"action":"sequence","keys":[["shift","a"]]}\n{"action":"look"}')
+    # non-creating batches stay executable on repeat (deadlock fix for weak models)
+    assert not _is_additive_batch('{"action":"type","text":"View Selected"}\n{"action":"look"}')
+    assert not _is_additive_batch('{"action":"key","key":"numpad7"}\n{"action":"look"}')
+    assert not _is_additive_batch(
+        '{"action":"move","x":930,"y":500}\n{"action":"key","key":"space"}\n{"action":"type","text":"Maximize Area"}\n{"action":"key","key":"return"}\n{"action":"look"}'
+    )
+    assert not _is_additive_batch('{"action":"hotkey","keys":["control","z"]}\n{"action":"look"}')
+    assert not _is_additive_batch("not json at all")
+
+
+def test_done_summary_long_is_accepted_and_clipped():
+    # live run 20261223-143305: a valid 602-char done summary was rejected by the
+    # old 600-char limit on the final turn -> format error -> turn-limit stop.
+    long_summary = "Built the house: " + ("walls floor door bucket broom cloth " * 40)
+    assert len(long_summary) > 1200
+    a = A.validate_action("done", {"summary": long_summary})
+    assert a.name == "done" and 0 < len(a.args["summary"]) <= 1200
+    assert a.args["summary"].endswith("...")
+    b = A.parse_actions('{"action":"done","summary":"' + ("x" * 602) + '"}')
+    assert not b.errors and b.actions and b.actions[0].name == "done"
+    short = A.validate_action("done", {"summary": "House built"})
+    assert short.args["summary"] == "House built"
+
+
 def test_parse_shorthand_single_key_objects():
     batch = A.parse_actions('{"look": {}}\n{"click": {"x": 10, "y": 20}}\n{"key": "escape"}')
     assert [a.name for a in batch.actions] == ["look", "click", "key"]

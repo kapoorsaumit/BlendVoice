@@ -40,6 +40,8 @@ End every batch with look, say+look, ask or done.
 - Put every known step into one batch (up to 12 actions) and end with ONE look; do not spend turns on say/look between known steps. A small prop is 8-15 turns, a house ~25-35.
 - Operator search only searches the editor under the POINTER: always `move` to the viewport (430,470) in the same batch right before `key space`.
 - Compare the new screenshot with your plan. If a click produced no visible change, do not repeat it: change method or position.
+- NEVER send the same creating batch twice (e.g. the same "Add Cube"/"Add Cylinder" search): it would stack a duplicate copy on the same object (overlapping faces flicker in Rendered view); a repeated creating batch is BLOCKED and nothing is sent. Missing prop -> add a NEW object; everything there -> colour it or call done.
+- Rendered view (shift+z) shows noisy patches only where duplicate faces overlap. Fix a duplicate with ONE Ctrl+Z (your own last step), not by toggling views. When the scene already shows the whole task, stop inspecting and reply {"action":"done","summary":"..."}. Do not spend turns only orbiting, toggling shading or zooming to admire the scene.
 - The same attempt failing twice gets a change-method warning; three times stops the run. Recovery turns attach a fresh screenshot: diagnose from it.
 - Before done: the immediately preceding action must have been a look whose screenshot you actually checked shows the result. Say what you verified; never invent results.
 

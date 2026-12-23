@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -71,6 +72,43 @@ _TASK_VERBS = {
     "join", "apply", "set", "change", "turn", "fix", "undo", "clear", "start", "launch", "show", "switch",
     "rename", "duplicate", "hide", "select", "deselect", "place", "put", "sculpt", "shade", "smooth",
 }
+
+
+_ADDITIVE_TEXT_PREFIXES = ("add ", "duplicate", "extrude", "copy ", "paste", "instance")
+
+
+def _is_additive_batch(text: str) -> bool:
+    """True when replaying this batch would stack duplicate geometry.
+
+    Detects operator-search creations ("Add Cube", "Add Cylinder", "Duplicate",
+    "Extrude", ...) and the Shift+A / Shift+D hotkeys. Used by the repeat-loop
+    breaker: an identical CREATING batch is blocked instead of executed, because
+    a second copy on the same spot makes overlapping faces z-fight/flicker in
+    Rendered view (measured live: 3x the same "Add Cube" pane made a good house
+    look glitched, and the model looped toggling views until the cycle stop).
+    """
+    try:
+        parsed = parse_actions(text)
+    except Exception:
+        parsed = None
+    if parsed is None or not parsed.actions:
+        return False
+    steps: list[Action] = []
+    for a in parsed.actions:
+        if a.name == "sequence":
+            steps.extend(flatten_sequence(a))
+        else:
+            steps.append(a)
+    for a in steps:
+        if a.name == "type":
+            t = str(a.args.get("text", "")).strip().lower()
+            if t == "add" or t.startswith(_ADDITIVE_TEXT_PREFIXES):
+                return True
+        if a.name == "hotkey":
+            keys = [str(k).lower() for k in a.args.get("keys", [])]
+            if "shift" in keys and any(k in ("d", "a") for k in keys):
+                return True
+    return False
 
 
 def _looks_like_new_task(text: str, question: str = "") -> bool:
@@ -870,7 +908,7 @@ class Agent:
                         user_lines.extend("USER CORRECTION: " + ln for ln in lines)
                         feedback.append("The user sent a correction; any remaining planned actions were cancelled at a safe point.")
                         self._verify_summary = None
-                    if self.turn >= self.max_turns:
+                    if self.turn >= self.max_turns and self._verify_summary is None:
                         raise RunStopped(
                             "stopped",
                             f"Reached the {self.max_turns}-turn limit without a verified done. Last notes: " + (" | ".join(feedback[-3:]) or "none"),
@@ -1068,22 +1106,6 @@ class Agent:
                     else:
                         self._last_reply_sig = sig
                         self._reply_repeat = 0
-                    if not verifying and self._reply_repeat >= 1:
-                        rtext = (
-                            f"Your last {self._reply_repeat + 1} replies were IDENTICAL, so the identical batch is"
-                            " executed once more. If the next screenshot shows no result, CHANGE METHOD: different"
-                            " coordinates, another menu/operator search, or undo the last step."
-                        )
-                        self._event("failure", key="repeat:" + sig[:60], level=self._reply_repeat)
-                        if self._reply_repeat >= 3:
-                            raise RunStopped(
-                                "stopped",
-                                "Your last 4 replies were IDENTICAL and produced no progress. The same attempt failed"
-                                " 3 times; stopping and reporting.",
-                            )
-                        feedback.append(rtext)
-                        if self._reply_repeat >= 2:
-                            self._issue = f"Your replies keep being IDENTICAL ({self._reply_repeat + 1} in a row)."
                     # ---- cycle detector: A,B,A,B ... the same two batches alternating
                     self._reply_hist.append(sig)
                     if len(self._reply_hist) > 6:
@@ -1109,6 +1131,43 @@ class Agent:
                                 cnote.message
                                 + " Diagnose from the next fresh screenshot why these two batches make no progress and choose a COMPLETELY different approach."
                             )
+                    # ---- repeat-loop breaker. An identical reply usually means the
+                    # model is stuck. Non-creating batches are executed again (blocking
+                    # them deadlocked weak models that deterministically re-emit the
+                    # same batch with an unchanged screenshot) and stop after 3 repeats.
+                    # CREATING batches ("Add Cube", Shift+D ...) are BLOCKED from the
+                    # first repeat: running them again only stacks duplicate copies on
+                    # the same spot (overlapping faces flicker in Rendered view).
+                    if not verifying and self._reply_repeat >= 1:
+                        additive = _is_additive_batch(text)
+                        self._event("failure", key="repeat:" + sig[:60], level=self._reply_repeat)
+                        if self._reply_repeat >= 3:
+                            raise RunStopped(
+                                "stopped",
+                                "Your last 4 replies were IDENTICAL and produced no progress. The same attempt failed"
+                                " 3 times; stopping and reporting.",
+                            )
+                        if additive:
+                            feedback.append(
+                                f"BLOCKED: your last {self._reply_repeat + 1} replies were IDENTICAL and that batch CREATES OBJECTS "
+                                "(it already ran - its result is in the screenshot). Sending it again would stack a DUPLICATE copy "
+                                "on the same spot, and overlapping faces flicker in Rendered view. Nothing was sent this time. "
+                                "Do NOT send that batch again: reply with the NEXT step (build the next missing item, or add colour/materials), "
+                                'or {"action":"done","summary":"..."} if everything the user asked for is already in the scene.'
+                            )
+                            if self._reply_repeat >= 2:
+                                self._issue = (
+                                    f"Your replies keep being IDENTICAL ({self._reply_repeat + 1} in a row); the repeated object-creating batch was blocked "
+                                    "because it would create duplicate geometry."
+                                )
+                            continue
+                        feedback.append(
+                            f"Your last {self._reply_repeat + 1} replies were IDENTICAL, so the identical batch is"
+                            " executed once more. If the next screenshot shows no result, CHANGE METHOD: different"
+                            " coordinates, another menu/operator search, or undo the last step."
+                        )
+                        if self._reply_repeat >= 2:
+                            self._issue = f"Your replies keep being IDENTICAL ({self._reply_repeat + 1} in a row)."
                     # ---- parse
                     parsed = parse_actions(text)
                     if not parsed.actions:
