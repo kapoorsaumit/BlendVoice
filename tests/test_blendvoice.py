@@ -2044,6 +2044,31 @@ def test_runs_have_own_ids_events_and_new_run_waits_for_old_exit(monkeypatch):
     ag2._thread.join(1.0)
 
 
+def test_stop_words_accept_phrases_but_not_embedded_stop():
+    from blendvoice import agent as AM
+    from blendvoice import input_ctl as IC
+    from blendvoice.config import Config
+
+    for phrase in ("stop", "stop it", "stop please", "stop, stop", "stop it please", "ruk jao", "STOP!"):
+        assert AM.is_stop_command(phrase) is True, phrase
+    for phrase in ("stop the bevel at 3", "stop at 3", "do not stop the bevel", "add a stop sign", "nonstop"):
+        assert AM.is_stop_command(phrase) is False, phrase
+
+    b = _FakeBackend()
+    ic = IC.InputController(backend=b)
+    for phrase, should_stop in (("stop, stop", True), ("ruk jao", True), ("stop the bevel at 3", False)):
+        ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"), controller=ic)
+        ag.state = "running"
+        ag._reset_session("bevel")
+        ag.state = "running"
+        ag.submit_text(phrase)
+        if should_stop:
+            assert ag.state == "stopped" and ag._stop_event.is_set()
+        else:
+            assert ag.state == "running" and not ag._stop_event.is_set()
+            assert phrase in ag._pending_user
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config

@@ -87,6 +87,21 @@ _VIEW_KEYS = {
 }
 
 
+def is_stop_command(text: str) -> bool:
+    """Local stop phrases: stop / stop it / stop please / stop, stop / ruk jao
+    (NOT sentences like "stop the bevel at 3")."""
+    tokens = re.findall(r"[a-z]+", str(text or "").lower())
+    if not tokens:
+        return False
+    joined = " ".join(tokens)
+    if joined in {"stop", "stop it", "stop please", "stop stop", "please stop", "stop it please",
+                  "stop now", "stop everything", "cancel", "cancel that", "abort", "ruk jao", "ruko", "ruko jao"}:
+        return True
+    if tokens[0] == "stop" and all(t in {"stop", "it", "please", "now", "everything", "right", "cancel"} for t in tokens):
+        return True
+    return False
+
+
 def _is_view_only_action(action: Action) -> bool:
     """View/navigation actions whose result is only visible in pixels (scene
     facts stay unchanged); helper-diff no-change checks must not flag them."""
@@ -637,7 +652,7 @@ class Agent:
         self._transcript("user", text)
         low = text.lower().strip(" .!?")
         # Local control words are handled WITHOUT a model call.
-        if low in ("stop", "cancel", "abort", "stop now", "cancel that", "stop everything"):
+        if is_stop_command(text):
             self.stop("user said stop")
             return
         if low in ("pause", "hold", "hold on", "wait a moment", "pause please"):
