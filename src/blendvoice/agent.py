@@ -56,6 +56,7 @@ from .windows import (
 STATES = ("idle", "running", "waiting_input", "awaiting_confirm", "paused", "needs_focus", "stopped", "done", "error")
 TERMINAL = {"idle", "stopped", "done", "error"}
 MAX_RECOVERIES = 4  # automatic "send the screenshot back to the model to diagnose" turns per run
+RUN_JOIN_TIMEOUT = 5.0  # max wait for a stopped old worker before refusing to start a new run
 
 _GREETING_WORDS = {"hi", "hello", "hey", "hiya", "howdy", "yo", "there", "greetings"}
 _SMALLTALK_WORDS = _GREETING_WORDS | {
@@ -230,6 +231,15 @@ class CorrectionRequested(Exception):
     """A user correction arrived; stop at a safe point and re-plan."""
 
 
+class RunContext:
+    """Per-run identity and independent stop/abort events (3.6)."""
+
+    def __init__(self, run_id: str):
+        self.id = run_id
+        self.stop_event = threading.Event()
+        self.abort_event = threading.Event()
+
+
 class SafetyAbort(Exception):
     """Mid-sequence safety gate refused/denied an action; remaining keys stop."""
 
@@ -337,7 +347,10 @@ class Agent:
         self.cb: Callbacks = callbacks or Callbacks()
         self._injected_adapter = adapter
         self.adapter: VisionAdapter | None = adapter
-        self.abort_event = threading.Event()
+        self._tls = threading.local()
+        self._run_counter = 0
+        self._run = RunContext(time.strftime("%Y%m%d-%H%M%S") + "-00")
+        self.abort_event = self._run.abort_event
         self.controller = controller or InputController(self.abort_event)
         self.budget = budget or DailyBudget(self.config.daily_cap_usd, path=self.config.budget_file)
         self.skills = skills if skills is not None else load_skills()
@@ -353,10 +366,10 @@ class Agent:
         self.hwnd: int | None = None
         self.final_summary: str | None = None
         self.question: str | None = None
-        self.run_id = time.strftime("%Y%m%d-%H%M%S")
+        self.run_id = self._run.id
 
         self._lock = threading.RLock()
-        self._stop_event = threading.Event()
+        self._stop_event = self._run.stop_event
         self._pause_flag = threading.Event()
         self._resume = threading.Event()
         self._wake = threading.Event()
@@ -427,6 +440,13 @@ class Agent:
         excluded from user-takeover detection."""
         self._watch = watch
 
+    def _current_run(self) -> "RunContext":
+        r = getattr(self._tls, "run", None)
+        return r if r is not None else self._run
+
+    def _stop_ev(self) -> threading.Event:
+        return self._current_run().stop_event
+
     def _suppress_takeover(self, seconds: float = 0.6) -> None:
         if self._watch is not None:
             try:
@@ -458,6 +478,10 @@ class Agent:
             pass
 
     def _event(self, kind: str, **data: Any) -> None:
+        try:
+            data.setdefault("run_id", self._current_run().id)
+        except Exception:
+            pass
         # 1) always log locally (rotating file in the data dir)
         try:
             lg = get_logger()
@@ -490,17 +514,37 @@ class Agent:
                 # A new instruction while busy is a correction.
                 self._queue_user(task)
                 return
+            old_thread = self._thread
+            old_run = self._run
+            if old_thread is not None and old_thread.is_alive() and old_thread is not threading.current_thread():
+                # Never let an old worker overlap a new run: signal its own
+                # events and wait until it has really exited.
+                old_run.stop_event.set()
+                old_run.abort_event.set()
+                old_thread.join(timeout=RUN_JOIN_TIMEOUT)
+                if old_thread.is_alive():
+                    self._event("start_blocked", reason="old run is still alive", old_run_id=old_run.id, task=task)
+                    self._transcript("system", "Previous run is still stopping; the new task was NOT started. Try again in a moment.")
+                    return
+            self._run_counter += 1
+            run_id = f"{time.strftime('%Y%m%d-%H%M%S')}-{self._run_counter:02d}"
+            run = RunContext(run_id)
+            self._run = run
+            self.run_id = run_id
+            self._stop_event = run.stop_event
+            self.abort_event = run.abort_event
+            self.controller.abort_event = run.abort_event
             self._reset_session(task)
             self._prepare_task_record(task)
-            self.run_id = time.strftime("%Y%m%d-%H%M%S")
             base = Path(self.config.record_dir) if self.config.record_dir else self.config.runs_dir
             if record:
                 self._record_dir = base / self.run_id
             else:
                 self._record_dir = None
-            self._event("task", task=task)
+            self._event("task", task=task, run_id=run_id)
+            self._event("run_start", run_id=run_id, task=task[:160])
             self._set_state("running", "Starting…")
-            self._thread = threading.Thread(target=self._thread_main, name="blendvoice-agent", daemon=True)
+            self._thread = threading.Thread(target=self._thread_main, args=(run,), name=f"blendvoice-agent-{run_id}", daemon=True)
             self._thread.start()
 
     def _reset_session(self, task: str) -> None:
@@ -511,8 +555,6 @@ class Agent:
         self.last_cost = None
         self.final_summary = None
         self.question = None
-        self._stop_event.clear()
-        self.abort_event.clear()
         self._pause_flag.clear()
         self._resume.clear()
         self._wake.clear()
@@ -671,9 +713,10 @@ class Agent:
             return max(0.0, time.monotonic() - float(last))
 
         def run() -> None:
+            run_stop = self._stop_ev()
             while True:
                 if (
-                    self._stop_event.is_set()
+                    run_stop.is_set()
                     or self._pause_gen != gen
                     or self.state != "paused"
                     or not self._pause_flag.is_set()
@@ -682,7 +725,7 @@ class Agent:
                 if _idle() >= 2.0 and not any_input_held():
                     with self._lock:
                         if (
-                            self._stop_event.is_set()
+                            run_stop.is_set()
                             or self._pause_gen != gen
                             or self.state != "paused"
                             or not self._pause_flag.is_set()
@@ -712,8 +755,13 @@ class Agent:
         with self._lock:
             was_active = self.state not in TERMINAL
             self._stop_reason = reason
-            self._stop_event.set()
-            self.abort_event.set()
+            run = self._current_run()
+            run_id = run.id
+            run.stop_event.set()
+            run.abort_event.set()
+            if self._run is run:
+                self._stop_event = run.stop_event
+                self.abort_event = run.abort_event
             self._resume.set()
             self._wake.set()
             if self._streaming and self._loop is not None:
@@ -721,7 +769,7 @@ class Agent:
                     self._loop.call_soon_threadsafe(self._cancel_stream_task)
                 except Exception:
                     pass
-            self._event("stop", reason=reason)
+            self._event("stop", reason=reason, run_id=run_id)
             if was_active:
                 # Reflect the stop immediately; release held input in the background.
                 self._set_state("stopped", reason)
@@ -773,11 +821,13 @@ class Agent:
         return self.state
 
     # ------------------------------------------------------------------ worker thread
-    def _thread_main(self) -> None:
+    def _thread_main(self, run: "RunContext | None" = None) -> None:
+        run = run or self._current_run()
+        self._tls.run = run
         try:
             asyncio.run(self._run_session())
         except asyncio.CancelledError:
-            if self._stop_event.is_set():
+            if run.stop_event.is_set():
                 self._finish("stopped", f"Stopped: {self._stop_reason or 'cancelled'}.", speak=False)
             elif not self.state in TERMINAL:
                 self._finish("error", "Stopped: the model request was cancelled.")
@@ -785,8 +835,11 @@ class Agent:
             if not isinstance(exc, (SystemExit, KeyboardInterrupt)):
                 self._finish("error", f"Internal error: {type(exc).__name__}: {exc}")
         finally:
-            self._streaming = False
-            self._loop = None
+            if self._tls.run is run:
+                self._tls.run = None
+            if self._run is run:
+                self._streaming = False
+                self._loop = None
             try:
                 self.controller.release_all(cancel_operation=False)
             except Exception:
@@ -796,9 +849,10 @@ class Agent:
                     asyncio.run(self.adapter.aclose())
                 except Exception:
                     pass
+            self._event("run_exit", run_id=run.id, state=self.state)
 
     def _finish(self, state: str, detail: str, speak: bool = True) -> None:
-        if state in ("done", "error") or (state == "stopped" and self._stop_event.is_set()):
+        if state in ("done", "error") or (state == "stopped" and self._stop_ev().is_set()):
             self._set_state(state, detail)
         else:
             self._set_state(state, detail)
@@ -813,7 +867,7 @@ class Agent:
 
     # ------------------------------------------------------------------ control checks
     def _raise_if_stop(self) -> None:
-        if self._stop_event.is_set():
+        if self._stop_ev().is_set():
             raise StopRequested(self._stop_reason or "stop requested")
 
     def _raise_if_control(self) -> None:
@@ -822,7 +876,7 @@ class Agent:
             raise CorrectionRequested()
 
     def _sleep(self, seconds: float) -> None:
-        if self._stop_event.wait(seconds):
+        if self._stop_ev().wait(seconds):
             raise StopRequested(self._stop_reason or "stop requested")
         if self._correction_event.is_set() and self._pending_user:
             raise CorrectionRequested()
@@ -856,7 +910,7 @@ class Agent:
         with self._lock:
             self._pause_gen += 1  # keep any auto-resume watcher from firing again
             auto = self._takeover_pause and not self._resume_by_user
-        if self._stop_event.is_set():
+        if self._stop_ev().is_set():
             raise StopRequested(self._stop_reason or "stop requested")
         self._set_state("running", "Resumed — re-checking the screen.")
         self._event("resumed", auto=bool(auto))
@@ -1022,14 +1076,14 @@ class Agent:
         parts: list[str] = []
         try:
             async for chunk in self.adapter.stream(messages, max_tokens):
-                if self._stop_event.is_set():
+                if self._stop_ev().is_set():
                     raise StopRequested(self._stop_reason or "stop requested")
                 if self._correction_event.is_set() and self._pending_user:
                     raise CorrectionRequested()
                 parts.append(chunk)
             return sanitize_model_text("".join(parts))
         except asyncio.CancelledError:
-            if self._stop_event.is_set():
+            if self._stop_ev().is_set():
                 raise StopRequested(self._stop_reason or "stop requested") from None
             if self._correction_event.is_set() and self._pending_user:
                 raise CorrectionRequested() from None
@@ -1527,7 +1581,7 @@ class Agent:
                         self._transcript("assistant", f"Claimed done: {summary} — verifying with a fresh screenshot…")
                         self._event("verify", summary=summary)
                         continue
-                    if self._stop_event.is_set():
+                    if self._stop_ev().is_set():
                         raise StopRequested(self._stop_reason or "stop requested")
                 except CorrectionRequested:
                     # A correction arrived while thinking/streaming/pausing: re-plan from a fresh look.
@@ -2054,10 +2108,10 @@ class Agent:
         try:
             ok = bool(self.cb.confirm(decision.question or f"{decision.reason} Continue?"))
         finally:
-            if not self._stop_event.is_set() and self.state == "awaiting_confirm":
+            if not self._stop_ev().is_set() and self.state == "awaiting_confirm":
                 self._set_state("running", "Resumed after confirmation.")
         self._event("confirm_result", ok=ok)
-        if self._stop_event.is_set():
+        if self._stop_ev().is_set():
             raise StopRequested(self._stop_reason or "stop requested")
         if self._correction_event.is_set() and self._pending_user:
             raise CorrectionRequested()
@@ -2263,10 +2317,10 @@ class Agent:
                 try:
                     ok = bool(self.cb.confirm(decision.question or f"{decision.reason} Continue?"))
                 finally:
-                    if not self._stop_event.is_set() and self.state == "awaiting_confirm":
+                    if not self._stop_ev().is_set() and self.state == "awaiting_confirm":
                         self._set_state("running", "Resumed after confirmation.")
                 self._event("confirm_result", ok=ok)
-                if self._stop_event.is_set():
+                if self._stop_ev().is_set():
                     raise StopRequested(self._stop_reason or "stop requested")
                 if self._correction_event.is_set() and self._pending_user:
                     self._batch_feedback.append("The confirmation was cancelled because a new user message arrived; remaining actions were discarded.")
@@ -2382,7 +2436,7 @@ class Agent:
         return terminal
 
     def _try_sleep(self, seconds: float) -> None:
-        if self._stop_event.wait(seconds):
+        if self._stop_ev().wait(seconds):
             raise StopRequested(self._stop_reason or "stop requested")
         if self._correction_event.is_set() and self._pending_user:
             raise CorrectionRequested()

@@ -1968,6 +1968,82 @@ def test_pinned_current_goal_keeps_task_and_all_corrections_every_turn():
     assert "draw a tree" in ag._pinned_goal_text()
 
 
+def test_runs_have_own_ids_events_and_new_run_waits_for_old_exit(monkeypatch):
+    import asyncio, threading, time
+    from blendvoice import agent as AM
+    from blendvoice import input_ctl as IC
+    from blendvoice.config import Config
+
+    started, exited, transcripts = [], [], []
+    release = {"v": False}
+
+    class CB(AM.Callbacks):
+        def on_transcript(self, role, text):
+            transcripts.append((role, text))
+
+    async def fake_run(self):
+        run = self._tls.run
+        started.append(run.id)
+        while not run.stop_event.is_set():
+            if release["v"]:
+                break
+            await asyncio.sleep(0.01)
+        exited.append(run.id)
+
+    b = _FakeBackend()
+    ic = IC.InputController(backend=b)
+    monkeypatch.setattr(ic, "_check", lambda: None)
+    ag = AM.Agent(Config(), CB(), adapter=MA.VisionAdapter("m", "k", "https://x"), controller=ic)
+    monkeypatch.setattr(ag, "_run_session", fake_run.__get__(ag, AM.Agent))
+
+    ag.start_task("first task", record=False)
+    deadline = time.time() + 2
+    while not started and time.time() < deadline:
+        time.sleep(0.01)
+    assert len(started) == 1
+    first_run = ag._run
+    first_id = first_run.id
+    ag.stop("cancel first")
+    assert ag.state == "stopped" and first_run.stop_event.is_set() and first_run.abort_event.is_set()
+    # immediately start a new task: it must wait until the old worker exited
+    ag.start_task("second task", record=False)
+    deadline = time.time() + 2
+    while len(started) < 2 and time.time() < deadline:
+        time.sleep(0.01)
+    assert len(started) == 2 and started[1] != first_id
+    assert first_id in exited  # old worker had exited before the new one started
+    assert ag._run is not first_run and ag._run.id == started[1]
+    assert ag._run.stop_event is not first_run.stop_event
+    assert not ag._run.stop_event.is_set() and not ag._run.abort_event.is_set()
+    assert first_run.stop_event.is_set()  # old run's event stays set; new run's is fresh
+    ag.stop("finish second")
+    ag._thread.join(2.0)
+
+    # if the old worker refuses to exit, the new run is NOT started
+    monkeypatch.setattr(AM, "RUN_JOIN_TIMEOUT", 0.15)
+    release["v"] = False
+    started2_run = threading.Event()
+
+    async def stuck_run(self):
+        started2_run.set()
+        while not release["v"]:
+            await asyncio.sleep(0.01)
+
+    ag2 = AM.Agent(Config(), CB(), adapter=MA.VisionAdapter("m", "k", "https://x"), controller=IC.InputController(backend=_FakeBackend()))
+    monkeypatch.setattr(ag2, "_run_session", stuck_run.__get__(ag2, AM.Agent))
+    ag2.start_task("stuck task", record=False)
+    assert started2_run.wait(1.0)
+    old_id = ag2._run.id
+    ag2.stop("stop stuck")
+    transcripts.clear()
+    ag2.start_task("must wait", record=False)
+    assert ag2._run.id == old_id  # still old run; new thread not created
+    assert any("still stopping" in t for _, t in transcripts) or any("still stopping" in t.lower() for _, t in transcripts)
+    assert ag2._thread is not None and ag2._thread.is_alive() and "stuck task" in ag2.task
+    release["v"] = True
+    ag2._thread.join(1.0)
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config
