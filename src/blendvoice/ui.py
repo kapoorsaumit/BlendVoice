@@ -32,6 +32,7 @@ from .logs import get_logger, setup_logging
 from .monitor import InputWatch, PttGuard
 from .bridge import Bridge
 from .voice import LocalWhisper, Recorder, Speaker, audio_is_silent, zero_audio
+from .windows import set_window_click_through, tk_window_handle
 
 BG = "#12141a"
 PANEL = "#1b1f29"
@@ -55,6 +56,37 @@ _VK = {
     "escape": 0x1B,
     **{f"f{i}": 0x6F + i for i in range(1, 13)},
 }
+
+
+def overlay_rect(screen_w: int, screen_h: int, expanded: bool, scale: float = 1.0) -> tuple[int, int, int, int]:
+    """Screen-pixel rectangle (x1, y1, x2, y2) of the overlay pill/panel for a
+    given screen size and DPI scale. Mirrors _apply_geometry and is used for
+    offline geometry checks at 1366x768 / 1920x1080 and 100/125/150%."""
+    w = int(round((600 if expanded else 392) * float(scale)))
+    h = int(round((486 if expanded else 68) * float(scale)))
+    x = max(0, (int(screen_w) - w) // 2)
+    y = int(round(8 * float(scale)))
+    return x, y, x + w, y + h
+
+
+def overlay_state_policy(state: str) -> tuple[bool, bool]:
+    """(collapse_panel, click_through) for an agent state. While Blender is
+    being driven the panel is collapsed and our windows ignore the mouse /
+    never activate; paused/finished/asking states are clickable again."""
+    passive = state in ("running", "needs_focus")
+    return passive, passive
+
+
+def apply_overlay_click_through(hwnds: list[int], enabled: bool, setter=set_window_click_through) -> int:
+    """Apply/clear WS_EX_TRANSPARENT|WS_EX_NOACTIVATE on every overlay window."""
+    done = 0
+    for hwnd in hwnds or []:
+        try:
+            if hwnd and setter(int(hwnd), bool(enabled)):
+                done += 1
+        except Exception:
+            pass
+    return done
 
 
 def ptt_vks(combo: str) -> list[int]:
@@ -211,6 +243,8 @@ class BlendVoiceUI:
         )
 
     def _on_pill_click(self, _e=None) -> None:
+        if self.agent.state in ("running", "needs_focus"):
+            return
         # While paused, clicking the pill resumes (the subtitle says so).
         if self.agent.state == "paused":
             self.agent.resume()
@@ -244,6 +278,19 @@ class BlendVoiceUI:
             self.root.lift()
         except Exception:
             pass
+        if getattr(self, "_pass_through", False):
+            self._apply_click_through(True)
+
+    def _overlay_hwnds(self) -> list[int]:
+        out: list[int] = []
+        for widget in (getattr(self, "root", None), getattr(self, "halo", None)):
+            h = tk_window_handle(widget)
+            if h:
+                out.append(h)
+        return out
+
+    def _apply_click_through(self, enabled: bool) -> None:
+        apply_overlay_click_through(self._overlay_hwnds(), bool(enabled), set_window_click_through)
 
     # ------------------------------------------------------------------ halo cursor
     def _build_halo(self) -> None:
@@ -681,6 +728,17 @@ class BlendVoiceUI:
     def _set_state_view(self, state: str, detail: str, force: bool = False) -> None:
         self._agent_state = state
         self._agent_detail = detail
+        # Collapse the panel when a run starts; while the agent is driving
+        # Blender our windows are click-through/non-activating so they can never
+        # sit over the viewport and steal a click. Paused/finished = clickable.
+        collapse, passive = overlay_state_policy(state)
+        if collapse and getattr(self, "_expanded", False):
+            self._set_expanded(False)
+        self._pass_through = passive
+        try:
+            self._apply_click_through(passive)
+        except Exception:
+            pass
         self._refresh_pause_button()
         colors = {
             "idle": GREY, "running": AMBER, "waiting_input": BLUE, "awaiting_confirm": BLUE,

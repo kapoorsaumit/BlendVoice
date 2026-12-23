@@ -348,3 +348,81 @@ def image_to_jpeg(img, max_edge: int = 1280, quality: int = 78) -> tuple[bytes, 
     buf = io.BytesIO()
     small.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=False)
     return buf.getvalue(), small.size, source
+
+# ---------------------------------------------------------------- overlay input safety
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_LAYERED = 0x00080000
+WS_EX_NOACTIVATE = 0x08000000
+GA_ROOT = 2
+
+
+def set_window_click_through(hwnd: int, enabled: bool) -> bool:
+    """Make one of BlendVoice's own windows ignore mouse hit-testing and never
+    activate while the agent is driving Blender; restore normal clicks when
+    paused/finished. Keeps WS_EX_LAYERED (needed by Tk's -transparentcolor)."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        ex = int(win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE))
+        if enabled:
+            ex |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED
+        else:
+            ex &= ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+        win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex)
+        return True
+    except Exception:
+        return False
+
+
+def click_through_exstyle(ex: int, enabled: bool) -> int:
+    """Pure bit calculation used by set_window_click_through (unit tests)."""
+    ex = int(ex)
+    if enabled:
+        return ex | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED
+    return ex & ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+
+
+def tk_window_handle(widget) -> int:
+    """Real top-level Win32 HWND behind a Tk toplevel (or 0 on failure)."""
+    if sys.platform != "win32" or widget is None:
+        return 0
+    try:
+        hwnd = int(widget.winfo_id())
+        parent = int(ctypes.windll.user32.GetParent(hwnd) or 0)
+        return parent or hwnd
+    except Exception:
+        return 0
+
+
+def window_at_point(x: float, y: float) -> tuple[int, int, str, str] | None:
+    """(root hwnd, pid, process name, title) of the top-most window at physical
+    screen point (x, y). Click-through windows are skipped by WindowFromPoint."""
+    if sys.platform != "win32":
+        return None
+    try:
+        pt = wintypes.POINT(int(round(float(x))), int(round(float(y))))
+        hwnd = int(win32gui.WindowFromPoint((pt.x, pt.y)) or 0)
+        if not hwnd:
+            return None
+        root = int(ctypes.windll.user32.GetAncestor(hwnd, GA_ROOT) or hwnd)
+        title = str(win32gui.GetWindowText(hwnd) or "")
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(root)
+        except Exception:
+            pid = 0
+        return root, int(pid), process_name(int(pid)), title
+    except Exception:
+        return None
+
+
+def window_point_is_blender(point_info: tuple[int, int, str, str] | None, blender_pid: int, blender_hwnd: int) -> bool:
+    if not point_info:
+        return True  # unknown (API unavailable): foreground lock still applies
+    root, pid, name, _title = point_info
+    try:
+        broot = int(ctypes.windll.user32.GetAncestor(int(blender_hwnd), GA_ROOT) or int(blender_hwnd))
+    except Exception:
+        broot = int(blender_hwnd or 0)
+    if blender_hwnd and root == broot:
+        return True
+    return bool(blender_pid and int(pid) == int(blender_pid) and "blender" in str(name).lower())

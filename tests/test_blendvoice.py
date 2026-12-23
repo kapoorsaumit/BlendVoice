@@ -1184,6 +1184,90 @@ def test_properties_click_twice_without_fact_change_explains_tab(monkeypatch):
     assert ag._properties_click_feedback(400, 400, render, render) == ""
 
 
+def test_overlay_geometry_and_click_through_policy_at_dpi_scales():
+    from blendvoice import ui as UI
+    from types import SimpleNamespace
+    # Collapsed pill stays in the top strip and never covers the viewport point
+    # (51%, 30%) at every resolution/scaling; the old expanded panel did cover it.
+    for sw, sh in ((1366, 768), (1920, 1080)):
+        for scale in (1.0, 1.25, 1.5):
+            px, py = int(sw * 0.51), int(sh * 0.30)
+            cx1, cy1, cx2, cy2 = UI.overlay_rect(sw, sh, False, scale)
+            ex1, ey1, ex2, ey2 = UI.overlay_rect(sw, sh, True, scale)
+            assert not (cx1 <= px <= cx2 and cy1 <= py <= cy2)  # pill never covers it
+            assert 0 <= cx1 < cx2 <= sw and 0 <= cy1 < cy2 <= max(120, int(sh * 0.16))
+            # expanded panel would intercept the viewport point (the old bug)
+            assert ex1 <= px <= ex2 and ey1 <= py <= ey2
+    assert UI.overlay_state_policy("running") == (True, True)
+    assert UI.overlay_state_policy("needs_focus") == (True, True)
+    for st in ("paused", "stopped", "done", "error", "idle", "waiting_input", "awaiting_confirm"):
+        assert UI.overlay_state_policy(st) == (False, False)
+    calls = []
+    n = UI.apply_overlay_click_through([101, 202], True, lambda h, e: calls.append((h, e)) or True)
+    assert n == 2 and calls == [(101, True), (202, True)]
+    calls.clear()
+    UI.apply_overlay_click_through([101, 202], False, lambda h, e: calls.append((h, e)) or True)
+    assert calls == [(101, False), (202, False)]
+    # clicking the panel while the agent is running must not expand it
+    expanded = []
+    dummy = SimpleNamespace(
+        agent=SimpleNamespace(state="running"), _expanded=False, _set_expanded=lambda f: expanded.append(f)
+    )
+    UI.BlendVoiceUI._on_pill_click(dummy)
+    assert expanded == []
+    from blendvoice import windows as W
+    ex = W.click_through_exstyle(W.WS_EX_LAYERED, True)
+    assert ex & W.WS_EX_TRANSPARENT and ex & W.WS_EX_NOACTIVATE and ex & W.WS_EX_LAYERED
+    ex2 = W.click_through_exstyle(ex, False)
+    assert not (ex2 & W.WS_EX_TRANSPARENT) and not (ex2 & W.WS_EX_NOACTIVATE) and ex2 & W.WS_EX_LAYERED
+
+
+def test_input_controller_checks_window_under_pointer_belongs_to_blender(monkeypatch):
+    from blendvoice import input_ctl as IC
+    from types import SimpleNamespace
+
+    b = _FakeBackend()
+    monkeypatch.setattr(IC, "find_blender_window", lambda hwnd=None: SimpleNamespace(hwnd=555, pid=42))
+    monkeypatch.setattr(IC, "is_blender_foreground", lambda hwnd=None: True)
+    seen = []
+
+    def other(x, y):
+        seen.append((x, y))
+        return (999, 7, "chrome.exe", "Chrome")
+
+    ic = IC.InputController(backend=b, window_at_fn=other)
+    ic.hwnd = 555
+    with pytest.raises(IC.FocusLost):
+        ic.click(100, 120)
+    assert b.events == []  # rejected before mouse_move/mouse_down are posted
+    assert seen == [(100, 120)]
+
+    # point belongs to Blender -> click goes through and is checked at each point
+    seen.clear()
+    blender_at = lambda x, y: (seen.append((x, y)) or (555, 42, "blender.exe", "Blender"))
+    ic2 = IC.InputController(backend=_FakeBackend(), window_at_fn=blender_at)
+    ic2.hwnd = 555
+    ic2.click(100, 120)
+    assert len(seen) == 3 and ic2.held_button is None  # move, down, up
+    # an overlay window landing under a drag point aborts and releases the button
+    b3 = _FakeBackend()
+    pts = {"n": 0}
+
+    def flips(x, y):
+        pts["n"] += 1
+        if pts["n"] > 3:
+            return (777, 7, "python.exe", "BlendVoice")
+        return (555, 42, "blender.exe", "Blender")
+
+    ic3 = IC.InputController(backend=b3, window_at_fn=flips)
+    ic3.hwnd = 555
+    monkeypatch.setattr(ic3, "_sleep", lambda s: None)
+    with pytest.raises(IC.FocusLost):
+        ic3.drag(10, 10, 50, 50, duration_ms=100, steps=4)
+    assert ic3.held_button is None and ic3.held_keys == []
+    assert ("mouse_down", None, "left") in b3.events and b3.events[-1][0] == "mouse_up"
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config

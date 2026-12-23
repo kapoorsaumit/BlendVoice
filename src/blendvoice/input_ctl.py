@@ -11,7 +11,12 @@ import sys
 import threading
 import time
 
-from .windows import find_blender_window, is_blender_foreground
+from .windows import (
+    find_blender_window,
+    is_blender_foreground,
+    window_at_point,
+    window_point_is_blender,
+)
 
 if sys.platform == "win32":
     from freefall.act.events import OSEvent
@@ -107,9 +112,13 @@ class InputController:
     """Mouse/keyboard primitives. Every public method checks the foreground
     lock before posting each OS event and checks the abort flag between events."""
 
-    def __init__(self, abort_event: threading.Event | None = None, backend=None):
+    def __init__(self, abort_event: threading.Event | None = None, backend=None, window_at_fn=None):
         self.abort_event = abort_event or threading.Event()
         self.backend = backend if backend is not None else WindowsBackend()
+        # Production uses the real WindowFromPoint check; tests inject a fake.
+        if window_at_fn is None and sys.platform == "win32" and backend is None:
+            window_at_fn = window_at_point
+        self._window_at = window_at_fn
         self._lock = threading.RLock()
         self.held_keys: list[str] = []
         self.held_button: str | None = None
@@ -136,8 +145,32 @@ class InputController:
             self.last_foreground = fg_name or "another app"
             raise FocusLost(f"Blender is not the foreground window (foreground: {self.last_foreground})", self.last_foreground)
 
+    def _check_point(self, x, y) -> None:
+        """Before each pointer event, the top-most (non-click-through) window at
+        that screen point must belong to Blender; otherwise a click/move would
+        land on another app or on BlendVoice's own overlay."""
+        if self._window_at is None:
+            return
+        info = self._window()
+        try:
+            point = self._window_at(x, y)
+        except Exception:
+            point = None
+        if not window_point_is_blender(point, getattr(info, "pid", 0), getattr(info, "hwnd", self.hwnd or 0)):
+            name = point[2] if point and len(point) > 2 and point[2] else "another window"
+            raise FocusLost(
+                f"the window at ({int(round(float(x)))},{int(round(float(y)))}) is {name}, not Blender; pointer input not sent",
+                name,
+            )
+
     def _post(self, event) -> None:
         self._check()
+        kind = str(getattr(event, "kind", ""))
+        if kind.startswith("mouse"):
+            ex = getattr(event, "x", None)
+            ey = getattr(event, "y", None)
+            if ex is not None and ey is not None:
+                self._check_point(ex, ey)
         self.backend.post(event)
         self.seq += 1
 
