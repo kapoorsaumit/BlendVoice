@@ -417,6 +417,8 @@ class Agent:
         self._batch_created_object = False
         self._last_batch_sent_sig = ""
         self._last_batch_created_sig = ""
+        self._session_record = self._new_session_record()
+        self._session_file: str | None = None
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -488,6 +490,7 @@ class Agent:
                 self._queue_user(task)
                 return
             self._reset_session(task)
+            self._prepare_task_record(task)
             self.run_id = time.strftime("%Y%m%d-%H%M%S")
             base = Path(self.config.record_dir) if self.config.record_dir else self.config.runs_dir
             if record:
@@ -560,6 +563,7 @@ class Agent:
         self._last_batch_created_sig = ""
 
     def _queue_user(self, text: str) -> None:
+        self._record_request(text)
         with self._lock:
             self._pending_user.append(text)
             self._correction_event.set()
@@ -1186,6 +1190,7 @@ class Agent:
                                 "Check it against the task. If the requested result is truly visible, reply ONLY with "
                                 '{"action":"done","summary":"<what you verified>"}. If anything is missing or wrong, reply with corrective actions.'
                             ),
+                            session_context=self._session_record_text(),
                         )
                         feedback = []
                         user_lines = []
@@ -1255,17 +1260,12 @@ class Agent:
                             user_lines=user_lines,
                             window_line=f"{frame.win.client_size[0]}x{frame.win.client_size[1]} client px, image {frame.image_size[0]}x{frame.image_size[1]}, capture={frame.method}",
                             history_note=recovery_note,
+                            session_context=self._session_record_text(),
                         )
                         feedback = []
                         user_lines = []
                     self.history.append({"role": "user", "text": obs, "jpeg": frame.jpeg})
-                    skills = select_skills(
-                        self.task,
-                        self._recent_notes,
-                        self.skills,
-                        max_skills=int(getattr(self.config, "max_skills", 2)),
-                        budget_chars=int(getattr(self.config, "skill_budget_chars", 15000)),
-                    )
+                    skills = self._select_skills_for_turn()
                     system = build_system_prompt(skills, self.skills)
                     messages = self._build_messages(system)
                     chars, images = self._estimate_request(messages)
@@ -1645,6 +1645,132 @@ class Agent:
         self._event("needs_focus_resolved")
         self._suppress_takeover(1.2)
 
+    @staticmethod
+    def _new_session_record() -> dict:
+        return {"requests": [], "objects": [], "last_target": "", "last_property": "", "last_before": None,
+                "last_after": None, "last_change": {}, "last_skills": []}
+
+    def _clear_session_record(self, reason: str = "") -> None:
+        self._session_record = self._new_session_record()
+        self._event("session_record_cleared", reason=reason)
+
+    def _prepare_task_record(self, task: str) -> None:
+        low = (task or "").lower()
+        if any(w in low for w in ("new project", "new scene", "start over", "from scratch")):
+            self._clear_session_record("new project")
+        self._record_request(task)
+
+    def _record_request(self, text: str) -> None:
+        text = " ".join(str(text or "").split())
+        if not text:
+            return
+        rec = self._session_record
+        if rec["requests"][-1:] == [text]:
+            return
+        rec["requests"].append(text[:240])
+        rec["requests"] = rec["requests"][-8:]
+
+    def _record_scene_change(self, before: dict | None, after: dict | None) -> None:
+        if not isinstance(before, dict) or not isinstance(after, dict):
+            return
+        b_objs = snapshot_objects(before)
+        a_objs = snapshot_objects(after)
+        created = sorted(set(a_objs) - set(b_objs))
+        deleted = sorted(set(b_objs) - set(a_objs))
+        changes: list[dict] = []
+        for name in sorted(set(a_objs) & set(b_objs)):
+            b, a = b_objs[name], a_objs[name]
+            bd, ad = b.get("dimensions") or [], a.get("dimensions") or []
+            bl, al = b.get("location") or [], a.get("location") or []
+            prop = ""
+            bv, av = None, None
+            try:
+                if len(bd) >= 3 and len(ad) >= 3 and any(abs(float(x) - float(y)) > 1e-3 for x, y in zip(bd, ad)):
+                    if abs(float(bd[0]) - float(ad[0])) <= 1e-3 and abs(float(bd[1]) - float(ad[1])) <= 1e-3 and abs(float(bd[2]) - float(ad[2])) > 1e-3:
+                        prop = "thickness (dimensions.z)"
+                        bv, av = round(float(bd[2]), 4), round(float(ad[2]), 4)
+                    else:
+                        prop = "dimensions"
+                        bv, av = [round(float(v), 4) for v in bd], [round(float(v), 4) for v in ad]
+                elif len(bl) >= 3 and len(al) >= 3 and any(abs(float(x) - float(y)) > 1e-3 for x, y in zip(bl, al)):
+                    prop = "location"
+                    bv, av = [round(float(v), 4) for v in bl], [round(float(v), 4) for v in al]
+                elif (b.get("material_info") or []) != (a.get("material_info") or []):
+                    prop = "colour/material"
+                    bv = [m.get("diffuse_hex") for m in (b.get("material_info") or []) if isinstance(m, dict)]
+                    av = [m.get("diffuse_hex") for m in (a.get("material_info") or []) if isinstance(m, dict)]
+                elif (b.get("mesh") or {}) != (a.get("mesh") or {}):
+                    prop = "geometry/mesh"
+                    bv, av = b.get("mesh"), a.get("mesh")
+            except Exception:
+                continue
+            if prop:
+                changes.append({"target": name, "property": prop, "before": bv, "after": av})
+        rec = self._session_record
+        rec["objects"] = list(a_objs.keys())[:20]
+        if changes:
+            ch = changes[0]
+            rec["last_target"] = ch["target"]
+            rec["last_property"] = ch["property"]
+            rec["last_before"] = ch["before"]
+            rec["last_after"] = ch["after"]
+            rec["last_change"] = ch
+        elif created:
+            rec["last_target"] = created[-1]
+            rec["last_property"] = "created"
+            rec["last_before"] = None
+            rec["last_after"] = a_objs.get(created[-1], {}).get("dimensions")
+            rec["last_change"] = {"target": created[-1], "property": "created", "before": None, "after": rec["last_after"]}
+        elif deleted:
+            rec["last_target"] = deleted[-1]
+            rec["last_property"] = "deleted"
+            rec["last_before"] = None
+            rec["last_after"] = None
+            rec["last_change"] = {"target": deleted[-1], "property": "deleted", "before": None, "after": None}
+        if changes or created or deleted:
+            self._event("session_record", record=self._session_record_text()[:300])
+
+    def _session_record_text(self) -> str:
+        rec = self._session_record
+        parts: list[str] = []
+        if rec.get("requests"):
+            parts.append("recent requests: " + " | ".join(rec["requests"][-5:]))
+        if rec.get("objects"):
+            parts.append("objects: " + ", ".join(rec["objects"][:12]))
+        if rec.get("last_target"):
+            parts.append("last target: " + str(rec["last_target"]))
+        if rec.get("last_property"):
+            tail = ""
+            if rec.get("last_before") is not None or rec.get("last_after") is not None:
+                tail = f": {rec.get('last_before')} -> {rec.get('last_after')}"
+            parts.append("last property changed: " + str(rec["last_property"]) + tail)
+        if rec.get("last_skills"):
+            parts.append("last skills: " + ", ".join(rec["last_skills"]))
+        if not parts:
+            return ""
+        txt = "SESSION RECORD (short-term memory across tasks in this file): " + "; ".join(parts) + "."
+        if rec.get("last_property") == "thickness (dimensions.z)" and rec.get("last_target"):
+            txt += (
+                f' RELATIVE EDIT RULE: for "a bit less"/"a bit more"/"thicker"/"thinner" adjust ONLY the last property '
+                f'({rec["last_property"]}) on {rec["last_target"]} (e.g. scale Z only), NOT the whole object.'
+            )
+        return txt
+
+    def _select_skills_for_turn(self) -> list:
+        context = (self._recent_notes + " " + self._session_record_text()).strip()
+        skills = select_skills(
+            self.task,
+            context,
+            self.skills,
+            max_skills=int(getattr(self.config, "max_skills", 2)),
+            budget_chars=int(getattr(self.config, "skill_budget_chars", 15000)),
+        )
+        try:
+            self._session_record["last_skills"] = [s.name for s in skills]
+        except Exception:
+            pass
+        return skills
+
     def _gate_context(self, status: dict | None, axis_constraint: bool = False) -> GateContext:
         stale = False
         if status is None or status.get("source") != "blendvoice_helper":
@@ -1667,6 +1793,18 @@ class Agent:
         anything else need confirmation (2.1)."""
         if not isinstance(status, dict):
             return
+        fp = str(status.get("filepath", "") or "").strip()
+        if self._session_file is None:
+            self._session_file = fp
+        elif fp != self._session_file:
+            old = self._session_file
+            self._session_file = fp
+            self._clear_session_record(f"another file opened ({old!r} -> {fp!r})")
+            self._baseline_objects = None
+            self._baseline_names = None
+            self._session_created = set()
+            self._scene_fp = None
+            self._backups = {}
         names = [str(o.get("name")) for o in (status.get("scene_objects") or []) if isinstance(o, dict) and o.get("name")]
         if not names:
             return
@@ -2172,6 +2310,8 @@ class Agent:
                 fdiff = diff_status(status, post_status)
                 self._batch_feedback.append(f"HELPER FACTS: {fdiff}")
                 self._event("helper_facts", diff=fdiff)
+                if fdiff not in ("NOTHING CHANGED", "no helper facts to compare"):
+                    self._record_scene_change(status, post_status)
                 before_names = {str(o.get("name")) for o in (status.get("scene_objects") or []) if isinstance(o, dict)}
                 after_names = {str(o.get("name")) for o in (post_status.get("scene_objects") or []) if isinstance(o, dict)}
                 if after_names - before_names:

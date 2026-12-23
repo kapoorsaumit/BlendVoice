@@ -71,6 +71,7 @@ def observation_text(
     user_lines: list[str] | None = None,
     window_line: str = "",
     history_note: str = "",
+    session_context: str = "",
 ) -> str:
     """User-role text attached to the newest screenshot for a model turn."""
     lines: list[str] = []
@@ -78,6 +79,8 @@ def observation_text(
     lines.append(f"TURN {turn} of {max_turns}. This screenshot is the CURRENT Blender window ({window_line or 'visible frame'}).")
     if helper_summary:
         lines.append(helper_summary)
+    if session_context:
+        lines.append(session_context)
     if history_note:
         lines.append(history_note)
     if feedback:

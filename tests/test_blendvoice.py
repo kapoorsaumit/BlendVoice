@@ -1870,6 +1870,66 @@ def test_failure_key_uses_whole_batch_and_resets_after_progress():
     assert ag._repeated_add_should_block('{"action":"key","key":"tab"}', sig) is False
 
 
+def test_session_record_carries_thickness_context_across_tasks_and_clears():
+    import copy
+    from blendvoice import agent as AM
+    from blendvoice import prompt as PR
+    from blendvoice.config import Config
+
+    def with_star(z):
+        s = copy.deepcopy(sample_status())
+        s["scene_objects"] = list(s["scene_objects"]) + [
+            {"name": "Star", "type": "MESH", "location": [0, 0, 0], "dimensions": [1.8, 1.8, z],
+             "material_info": [{"name": "Material", "diffuse_hex": "#E7E7E7"}], "mesh": {"verts": 20, "edges": 30, "polys": 12}}
+        ]
+        s["active_object"] = s["scene_objects"][-1]
+        return s
+
+    ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    ag._reset_session("make it thicker")
+    ag._prepare_task_record("make it thicker")
+    before, after = with_star(0.3), with_star(0.9)
+    ag._record_scene_change(before, after)
+    rec = ag._session_record
+    assert rec["last_target"] == "Star"
+    assert rec["last_property"] == "thickness (dimensions.z)"
+    assert rec["last_before"] == 0.3 and rec["last_after"] == 0.9
+    txt = ag._session_record_text()
+    assert "thickness (dimensions.z)" in txt and "0.3 -> 0.9" in txt and "RELATIVE EDIT RULE" in txt
+    assert "ONLY" in txt and "Star" in txt
+
+    # task 2 in the same file keeps the record; "a bit less" still knows thickness/Star
+    ag._reset_session("a bit less")
+    ag._prepare_task_record("a bit less")
+    assert ag._session_record["last_target"] == "Star"
+    ag.task = "a bit less"
+    txt2 = ag._session_record_text()
+    assert "make it thicker" in txt2 and "a bit less" in txt2 and "thickness (dimensions.z)" in txt2
+    obs = PR.observation_text("a bit less", 1, 40, "HELPER: ok", session_context=txt2)
+    assert "SESSION RECORD" in obs and "thickness (dimensions.z)" in obs
+
+    # skills are selected from the session context too (previous colour request -> materials)
+    ag._session_record["requests"].append("paint it gold material colour")
+    names = [s.name for s in ag._select_skills_for_turn()]
+    assert "materials" in names
+
+    # "new project" clears the short-term record
+    ag._prepare_task_record("new project: draw a tree")
+    rec3 = ag._session_record
+    assert rec3["last_target"] == "" and rec3["last_property"] == ""
+    assert rec3["requests"] == ["new project: draw a tree"]
+
+    # opening another .blend clears the record
+    st_a = sample_status(); st_a["filepath"] = "C:/tmp/a.blend"
+    st_b = sample_status(); st_b["filepath"] = "C:/tmp/b.blend"
+    ag2 = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    ag2._record_scene_change(before, after)
+    ag2._track_session_objects(st_a)
+    assert ag2._session_record["last_target"] == "Star"
+    ag2._track_session_objects(st_b)
+    assert ag2._session_record["last_target"] == "" and ag2._session_record["requests"] == []
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config
