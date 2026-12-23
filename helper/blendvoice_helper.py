@@ -319,6 +319,43 @@ class BLENDVOICE_OT_watch(bpy.types.Operator):
             pass
 
 
+def _start_watch():
+    """Start (or restart after a file load) the read-only modal reporter."""
+    try:
+        if not hasattr(bpy.types, "BLENDVOICE_OT_watch"):
+            register()
+    except Exception:
+        try:
+            register()
+        except Exception:
+            pass
+    try:
+        bpy.ops.blendvoice.watch("INVOKE_DEFAULT")
+    except Exception as exc:  # background mode has no window; reported only on launch console
+        print("BlendVoice helper could not start:", exc)
+
+
+@bpy.app.handlers.persistent
+def _on_load_post(*args):
+    """Blender 2.79 stops modal operators when another file is opened; a
+    persistent load_post handler restarts the read-only reporter and writes a
+    fresh status for the newly loaded file (never edits the file)."""
+    try:
+        write_status(force=True)
+    except Exception:
+        pass
+    _start_watch()
+
+
+def _install_load_handler():
+    try:
+        if _on_load_post not in bpy.app.handlers.load_post:
+            bpy.app.handlers.load_post.append(_on_load_post)
+        return True
+    except Exception:
+        return False
+
+
 def register():
     bpy.utils.register_class(BLENDVOICE_OT_watch)
 
@@ -329,7 +366,5 @@ def unregister():
 
 if __name__ == "__main__":
     register()
-    try:
-        bpy.ops.blendvoice.watch("INVOKE_DEFAULT")
-    except Exception as exc:  # reported to the launching console only
-        print("BlendVoice helper could not start:", exc)
+    _install_load_handler()
+    _start_watch()
