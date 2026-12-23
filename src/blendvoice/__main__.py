@@ -44,6 +44,8 @@ def _apply_env_args(args: argparse.Namespace) -> None:
         os.environ["BLENDVOICE_STT_MODEL"] = args.stt_model
     if getattr(args, "ptt_key", None):
         os.environ["BLENDVOICE_PTT_KEY"] = args.ptt_key
+    if getattr(args, "fast", False):
+        os.environ["BLENDVOICE_FAST"] = "1"
 
 
 class ConsoleCallbacks(Callbacks):
@@ -163,6 +165,7 @@ def run_check(config: Config) -> int:
     except Exception as exc:
         print(f"resolved model: error {exc}")
     print(f"push-to-talk: {config.ptt_key}")
+    print(f"speed profile: {'FAST (1 screenshot, 1 skill, small history)' if config.fast_mode else 'default (2 screenshots, 2 skills, 6k history)'} | skills<= {config.skill_budget_chars} chars | history<= {config.history_budget_chars} chars")
     try:
         from .logs import log_file
 
@@ -233,6 +236,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ptt-key", default=None, help="push-to-talk key or combo (default Alt+Space; e.g. F8, ctrl+space)")
     p.add_argument("--no-helper", action="store_true", help="do not load the read-only helper when launching Blender")
     p.add_argument("--bridge", action="store_true", help="headless: run only the localhost bridge (127.0.0.1:8765) for the web input bar, no Tk overlay")
+    p.add_argument("--fast", action="store_true", help="fast profile: 1 screenshot, 1 skill, smaller history (shorter prompts = lower model latency)")
     p.add_argument("--version", action="version", version=f"BlendVoice {__version__}")
     return p
 

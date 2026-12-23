@@ -25,6 +25,10 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "on", "yes")
+
+
 @dataclass
 class Config:
     model: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_MODEL", "deepseek-flash"))
@@ -33,7 +37,12 @@ class Config:
     adapter: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_ADAPTER", "deepseek"))
     daily_cap_usd: float = field(default_factory=lambda: _env_float("BLENDVOICE_DAILY_CAP", 1.0))
     max_turns: int = field(default_factory=lambda: _env_int("BLENDVOICE_MAX_TURNS", 40))
-    max_images_in_context: int = 2
+    fast_mode: bool = field(default_factory=lambda: _env_flag("BLENDVOICE_FAST"))
+    max_images_in_context: int = field(default_factory=lambda: 1 if _env_flag("BLENDVOICE_FAST") else 2)
+    # Per-turn prompt size = the main driver of live model latency: keep it lean.
+    max_skills: int = field(default_factory=lambda: 1 if _env_flag("BLENDVOICE_FAST") else 2)
+    skill_budget_chars: int = field(default_factory=lambda: 6000 if _env_flag("BLENDVOICE_FAST") else 15000)
+    history_budget_chars: int = field(default_factory=lambda: 3000 if _env_flag("BLENDVOICE_FAST") else 6000)
     max_output_tokens: int = field(default_factory=lambda: _env_int("BLENDVOICE_MAX_TOKENS", 700))
     image_max_edge: int = field(default_factory=lambda: _env_int("BLENDVOICE_IMAGE_MAX_EDGE", 1280))
     jpeg_quality: int = 78

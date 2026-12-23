@@ -697,6 +697,32 @@ def test_refocus_only_when_own_overlay_has_foreground(monkeypatch):
     assert calls == [4242]
 
 
+def test_prompt_is_compact_and_screen_first(monkeypatch):
+    from blendvoice import prompt as P
+    from blendvoice.config import Config
+
+    assert len(P.BASE_PROMPT) < 8500  # was 13k + 2.1k skill index every turn
+    low = P.BASE_PROMPT.lower()
+    assert "read the screen first" in low and "look at the screenshot" in low
+    assert "layout warning" in low and "restore" in low
+    # no per-turn skill index listing
+    assert P.build_system_prompt([]) == P.BASE_PROMPT
+    # default vs fast profile sizes
+    monkeypatch.delenv("BLENDVOICE_FAST", raising=False)
+    c = Config()
+    assert c.max_images_in_context == 2 and c.max_skills == 2 and c.history_budget_chars == 6000 and c.skill_budget_chars == 15000
+    monkeypatch.setenv("BLENDVOICE_FAST", "1")
+    f = Config()
+    assert f.fast_mode and f.max_images_in_context == 1 and f.max_skills == 1 and f.history_budget_chars == 3000 and f.skill_budget_chars == 6000
+
+
+def test_select_skills_budget(monkeypatch):
+    skills = SK.load_skills()
+    # a tight budget keeps only the best skill (fast profile)
+    picked = SK.select_skills("make a 5-point star with a gold material", skills=skills, max_skills=1, budget_chars=6000)
+    assert len(picked) == 1
+
+
 def test_stream_requires_key():
     ad = MA.VisionAdapter("m", None, "https://host")
     import asyncio

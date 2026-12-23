@@ -96,7 +96,7 @@ def select_skills(
     recent_text: str = "",
     skills: list[Skill] | None = None,
     max_skills: int = 3,
-    budget_chars: int = 7000,
+    budget_chars: int = 15000,
     force: list[str] | None = None,
 ) -> list[Skill]:
     """Pick relevant skills. Task text counts double; recent model notes and
@@ -131,9 +131,9 @@ def select_skills(
         if s in chosen:
             continue
         size = len(s.render())
-        # Always allow the two best-matching skills; only the third is subject to
-        # the character budget (keeps prompts small without dropping a relevant skill).
-        if chosen and len(chosen) >= 2 and used + size > budget_chars:
+        # The first (best) skill is always included; further skills only while the
+        # character budget allows, which keeps the per-turn prompt small.
+        if chosen and used + size > budget_chars:
             continue
         chosen.append(s)
         used += size

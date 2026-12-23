@@ -702,19 +702,19 @@ class Agent:
     def _build_messages(self, system: str) -> list[dict]:
         """system + trimmed history. Only the newest 3 screenshots are kept."""
         entries = self.history
-        # Keep the first task entry plus as much recent text as fits ~20k chars.
-        budget = 12000
+        # Keep the first task entry plus the newest entries that fit the text budget.
+        budget = int(getattr(self.config, "history_budget_chars", 6000) or 6000)
         kept_rev: list[int] = []
-        used = len(entries[0]["text"]) if entries else 0
+        used = 0
         for i in range(len(entries) - 1, 0, -1):
             size = len(entries[i].get("text", ""))
-            if len(kept_rev) >= 3 and used + size > budget:
+            if kept_rev and used + size > budget:
                 break
             used += size
             kept_rev.append(i)
         idxs = [0] + sorted(kept_rev)
-        # Screenshot budget: newest 3 images across the kept entries.
-        img_budget = self.config.max_images_in_context
+        # Screenshot budget: newest N images across the kept entries.
+        img_budget = int(self.config.max_images_in_context)
         img_ids: set[int] = set()
         for i in reversed(idxs):
             if entries[i].get("jpeg") is not None and img_budget > 0:
@@ -877,7 +877,13 @@ class Agent:
                         feedback = []
                         user_lines = []
                     self.history.append({"role": "user", "text": obs, "jpeg": frame.jpeg})
-                    skills = select_skills(self.task, self._recent_notes, self.skills, max_skills=3)
+                    skills = select_skills(
+                        self.task,
+                        self._recent_notes,
+                        self.skills,
+                        max_skills=int(getattr(self.config, "max_skills", 2)),
+                        budget_chars=int(getattr(self.config, "skill_budget_chars", 15000)),
+                    )
                     system = build_system_prompt(skills, self.skills)
                     messages = self._build_messages(system)
                     chars, images = self._estimate_request(messages)

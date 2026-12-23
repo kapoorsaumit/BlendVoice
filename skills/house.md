@@ -31,9 +31,12 @@ timeline playback; if playback starts, press `escape` to stop it.
    "Maximize Area" → `key return` → `look`. Properties now fills the window.
 2. `click` the sphere **Material** tab at ≈ (162,54) → `look`; the helper shows
    `PROPERTIES TAB: MATERIAL`.
-3. Restore the layout: pointer over the Properties area → `key space` → type
-   "Maximize Area" → `key return` → `look` (the five editors are back and the
-   Material context stays open).
+3. Restore the layout IMMEDIATELY: pointer over the Properties area → `key space` → type
+   "Maximize Area" → `key return` → `look` (the five editors are back, no
+   LAYOUT WARNING, and the Material context stays open). Read the screenshot: a
+   "Back to Previous" button at top-left means the layout is still maximized -
+   do not continue with the narrow-panel numbers until it is gone (or find the
+   controls in the screenshot instead).
 4. In the restored narrow panel: only if the object is NEW (helper
    `materials=[]`): `click` **New** (≈ 934,412), `wait_until_changed`. The
    startup Cube already has a material — do NOT click New there (that position

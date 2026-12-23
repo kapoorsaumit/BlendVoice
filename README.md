@@ -411,9 +411,16 @@ active. Hold **Alt+Space** to talk (release to send) and press
 <kbd>Esc</kbd><kbd>Esc</kbd> to stop.
 
 Speed: model calls run with DeepSeek thinking disabled (the free model otherwise
-burns the whole reply budget on hidden reasoning), only the newest 2 screenshots
-are kept in context, and an identical reply repeated 3 times stops the run early
-instead of spinning.
+burns the whole reply budget on hidden reasoning), the prompt is compact
+(BASE_PROMPT ~6.4k chars instead of 15k; history 6k chars; newest 2 screenshots
+by default), and identical replies / alternating loops stop the run quickly
+instead of spinning. Live latency is dominated by the gateway's queue for the
+free model (~4–6 s per turn); `--fast` (or `BLENDVOICE_FAST=1`) sends 1
+screenshot + 1 skill + 3k history for the shortest prompts, and a paid faster
+model id (`BLENDVOICE_MODEL=deepseek-v4.1-flash-1214-fast`) removes the queue
+wait. The agent also reads the screen first: fixed skill coordinates are only
+hints for the default layout, and the helper prints `LAYOUT WARNING` when an
+editor is maximized (restore it before clicking fixed positions).
 
 Headless one-shot (good for a first check without the mic):
 

@@ -10,6 +10,17 @@ Verified in real Blender 2.79 with the factory-startup window (1350x681, 0-1000
 grid over the Blender window). The Properties editor is narrow (grid x 867..1000),
 so its tab row only shows the first few tabs until you scroll it.
 
+## READ THE SCREEN FIRST
+All numbers below are hints for the DEFAULT layout (normal five editors,
+Properties narrow). Before every click, find the control in the screenshot
+(the Diffuse row is the colour swatch next to the text "Diffuse"). If the
+Properties editor fills the window - a "Back to Previous" button at the
+top-left, no 3D viewport visible - the layout is MAXIMIZED: restore it first
+(pointer over that editor -> `space` -> "Maximize Area" -> `return`, or click
+"Back to Previous") and `look`. The helper also prints `LAYOUT WARNING` when
+an editor is maximized. NEVER run the New/Diffuse/Hex steps while the layout
+is maximized: those fixed positions only exist in the restored narrow panel.
+
 ## Open the Material tab of the active object (Object Mode) — VERIFIED ROBUST ROUTE
 Ctrl+Space does NOT reach Blender on Windows (the IME swallows it), and
 scrolling the narrow tab row is easy to get wrong. Use **Maximize Area**
@@ -20,9 +31,10 @@ instead (verified in real Blender 2.79):
 3. In the maximized Properties the tab row is at grid y≈54; the **Material**
    tab (sphere icon) is at ≈ (162,54). `click` it → `look`. Objective check:
    the helper line `PROPERTIES TAB: MATERIAL` appears.
-4. Restore the layout: pointer over the Properties area → `key space` → type
-   "Maximize Area" → `key return`. The five editors return and the Properties
-   editor still shows the Material context (`PROPERTIES TAB: MATERIAL`).
+4. Restore the layout IMMEDIATELY: pointer over the Properties area → `key space` → type
+   "Maximize Area" → `key return` → `look`. The five editors must be back
+   (helper EDITORS shows VIEW_3D/PROPERTIES/OUTLINER/TIMELINE and no LAYOUT
+   WARNING) and `PROPERTIES TAB: MATERIAL` stays. Only now continue.
 5. Continue with the verified narrow-panel positions below (New ≈ 934,412,
    Diffuse bar ≈ 900,772, Hex tab ≈ 896,620, hex field ≈ 881,674, confirm at
    ≈ 897,846).

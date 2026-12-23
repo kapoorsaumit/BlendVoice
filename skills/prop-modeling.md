@@ -77,6 +77,11 @@ iron and paper. Always end the batch with `look`.
 The object just added is active and has no material. With the Properties editor
 in the restored (narrow) layout:
 
+- Positions like New (934,412), Diffuse (900,772), Hex (896,620), hex field
+  (881,674) and the confirm spot (897,846) are for the NORMAL narrow layout
+  only. If the screenshot or the helper's LAYOUT WARNING shows a maximized or
+  different layout, restore it (operator search "Maximize Area" over the big
+  editor, or "Back to Previous") or locate the controls in the screenshot.
 - Turn A: `click` **New** (934,412) → `wait_until_changed` → `click` **Diffuse**
   bar (900,772) → `wait` → `click` **Hex** tab (896,620) → `wait` → `look`.
   (If the Properties tab is not on Material yet, first do the Maximize-Area
