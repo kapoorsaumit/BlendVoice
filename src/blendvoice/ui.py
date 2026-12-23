@@ -273,6 +273,8 @@ class BlendVoiceUI:
             base, dot, ring = BLUE, AMBER, ORANGE
         elif state == "paused":
             base, dot, ring = AMBER, AMBER, AMBER
+        elif state == "needs_focus":
+            base, dot, ring = AMBER, AMBER, AMBER
         elif state == "awaiting_confirm":
             base, dot, ring = BLUE, BLUE, ORANGE
         elif state == "done":
@@ -682,12 +684,12 @@ class BlendVoiceUI:
         self._refresh_pause_button()
         colors = {
             "idle": GREY, "running": AMBER, "waiting_input": BLUE, "awaiting_confirm": BLUE,
-            "paused": AMBER, "stopped": GREY, "done": GREEN, "error": RED,
+            "paused": AMBER, "needs_focus": AMBER, "stopped": GREY, "done": GREEN, "error": RED,
         }
         labels = {
             "idle": "● Idle", "running": "● Working…", "waiting_input": "● Your answer needed",
-            "awaiting_confirm": "● Confirm in the dialog", "paused": "⏸ Paused", "stopped": "■ Stopped",
-            "done": "✓ Done", "error": "✕ Error",
+            "awaiting_confirm": "● Confirm in the dialog", "paused": "⏸ Paused", "needs_focus": "⏸ Click Blender",
+            "stopped": "■ Stopped", "done": "✓ Done", "error": "✕ Error",
         }
         detail = " ".join(str(detail or "").split())
         if state == "running":
@@ -714,6 +716,9 @@ class BlendVoiceUI:
         elif state == "paused":
             self.action_var.set("Paused — click the pill (or the Resume button) to continue; the screen is re-checked on resume.")
             self._set_sub("Paused — click here to Resume", AMBER)
+        elif state == "needs_focus":
+            self.action_var.set(detail or "Blender is not focused — click the Blender window to continue.")
+            self._set_sub("Click the Blender window to continue", AMBER)
         elif state == "running":
             if not self._typing_running and detail and not self._sub_text.startswith("BlendVoice"):
                 self._set_sub(detail, BLUE)

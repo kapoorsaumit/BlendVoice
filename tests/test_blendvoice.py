@@ -916,6 +916,77 @@ def test_refocus_only_when_own_overlay_has_foreground(monkeypatch):
     assert calls == [4242]
 
 
+def test_ensure_input_focus_retries_then_pauses_and_tells_user(monkeypatch):
+    import threading
+    from blendvoice import agent as AM
+    from blendvoice.config import Config
+
+    states: list[tuple[str, str]] = []
+    speaks: list[str] = []
+    turns: list[int] = []
+
+    class CB(AM.Callbacks):
+        def on_state(self, state: str, detail: str = "") -> None:
+            states.append((state, detail))
+
+        def on_speak(self, text: str) -> None:
+            speaks.append(text)
+
+        def on_turn(self, turn: int, max_turns: int) -> None:
+            turns.append(turn)
+
+    ag = AM.Agent(Config(), CB(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    ag.hwnd = 4242
+    monkeypatch.setattr(ag, "_try_sleep", lambda s: None)
+    fg = {"on": False}
+    monkeypatch.setattr(AM, "is_blender_foreground", lambda hwnd: fg["on"])
+    monkeypatch.setattr(AM, "foreground_info", lambda: (9, 1234, "chrome.exe", "Chrome"))
+    # Phase A: Windows refuses once, then accepts -> retried before any input.
+    calls: list[int] = []
+
+    def focus_retry(hwnd):
+        calls.append(hwnd)
+        if len(calls) >= 2:
+            fg["on"] = True
+            return True
+        return False
+
+    monkeypatch.setattr(AM, "focus_window", focus_retry)
+    ag._ensure_input_focus()
+    assert calls == [4242, 4242]
+    assert not any(s == "needs_focus" for s, _ in states)
+    assert ag.state == "idle"
+    # Phase B: Windows keeps refusing -> pause, tell user, wait for click, no model turn.
+    fg["on"] = False
+    calls.clear()
+
+    def focus_refuse(hwnd):
+        calls.append(hwnd)
+        return False
+
+    monkeypatch.setattr(AM, "focus_window", focus_refuse)
+
+    def click_later():
+        import time as _t
+
+        _t.sleep(0.25)
+        fg["on"] = True
+
+    threading.Thread(target=click_later, daemon=True).start()
+    ag._ensure_input_focus()
+    assert len(calls) >= 3
+    assert any(s == "needs_focus" for s, _ in states)
+    assert speaks and "Blender" in speaks[-1] and "click the blender window" in speaks[-1].lower()
+    assert ag.state == "running"
+    assert ag.turn == 0 and turns == []  # no model turn spent while waiting for focus
+    # Phase C: a stop request interrupts the focus wait.
+    fg["on"] = False
+    ag._stop_event.set()
+    with pytest.raises(Exception):
+        ag._ensure_input_focus()
+    ag._stop_event.clear()
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config

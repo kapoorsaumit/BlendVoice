@@ -50,7 +50,7 @@ from .windows import (
     launch_blender,
 )
 
-STATES = ("idle", "running", "waiting_input", "awaiting_confirm", "paused", "stopped", "done", "error")
+STATES = ("idle", "running", "waiting_input", "awaiting_confirm", "paused", "needs_focus", "stopped", "done", "error")
 TERMINAL = {"idle", "stopped", "done", "error"}
 MAX_RECOVERIES = 4  # automatic "send the screenshot back to the model to diagnose" turns per run
 
@@ -1310,6 +1310,58 @@ class Agent:
             pass
         return False
 
+    def _ensure_input_focus(self, retries: int = 3, retry_delay: float = 0.15) -> None:
+        """Bring Blender to the foreground before sending any input. Retries a
+        few times; if Windows refuses, PAUSES, tells the user, and waits for
+        Blender to become foreground again. Sends nothing while waiting and
+        never calls the model or advances the turn."""
+        if self.hwnd and is_blender_foreground(self.hwnd):
+            return
+        self._refocus_if_own_overlay()
+        if self.hwnd and is_blender_foreground(self.hwnd):
+            return
+        for attempt in range(1, max(1, int(retries)) + 1):
+            self._raise_if_control()
+            self._suppress_takeover(0.6)
+            ok = bool(self.hwnd and focus_window(self.hwnd))
+            self._event("focus_try", attempt=attempt, ok=ok)
+            if ok and is_blender_foreground(self.hwnd):
+                self._suppress_takeover(1.0)
+                return
+            if attempt < retries:
+                self._try_sleep(retry_delay)
+        # Windows refused: pause and tell the user; do NOT let a FocusLost
+        # error burn a model turn for an action that was never sent.
+        info = foreground_info()
+        fg_name = (info[2] if len(info) > 2 and info[2] else "") or "another app"
+        msg = (
+            "PAUSED: Blender is not the foreground window (foreground: %s) and Windows refused to focus it. "
+            "Click the Blender window to continue. No input was sent; nothing was typed into another application." % fg_name
+        )
+        self._set_state("needs_focus", msg)
+        self._transcript("assistant", msg)
+        try:
+            self.cb.on_speak(msg)
+        except Exception:
+            pass
+        self._event("needs_focus", foreground=fg_name)
+        while True:
+            self._raise_if_control()
+            if self.hwnd and is_blender_foreground(self.hwnd):
+                break
+            self._wake.wait(0.1)
+            self._wake.clear()
+            self._suppress_takeover(0.4)
+            try:
+                if self.hwnd and focus_window(self.hwnd) and is_blender_foreground(self.hwnd):
+                    break
+            except Exception:
+                pass
+        self._set_state("running", "Blender focused; continuing.")
+        self._transcript("system", "Blender is in the foreground again; continuing.")
+        self._event("needs_focus_resolved")
+        self._suppress_takeover(1.2)
+
     def _execute_batch(self, actions: list[Action], frame: Frame, verifying: bool = False) -> Action | None:
         self._batch_feedback = []
         self._batch_had_change = False
@@ -1450,9 +1502,9 @@ class Agent:
                 self._batch_feedback.append(f"Action {name} is not executable.")
                 break
 
-            # Clicking/typing in our own overlay leaves python.exe in front: that
-            # is BlendVoice itself, not another app, so take Blender back silently.
-            self._refocus_if_own_overlay()
+            # Focus Blender (retry) before any input; if Windows refuses, pause
+            # and tell the user without spending a model turn.
+            self._ensure_input_focus()
             self._note_change_candidate(action)
             try:
                 msg = self._run_input(action, frame)
