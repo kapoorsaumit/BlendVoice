@@ -167,9 +167,9 @@ def test_click_validation_button_and_modifiers():
     assert a.args["modifiers"] == ["shift"]
     with pytest.raises(ValueError):
         A.validate_action("click", {"x": 100, "y": 200, "button": "banana"})
-    # out-of-range coordinates are clamped to the 0..1000 grid, not an error
-    a = A.validate_action("click", {"x": 5000, "y": -200})
-    assert a.args["x"] == 1000.0 and a.args["y"] == 0.0
+    # out-of-range coordinates are reported (not silently clamped to 1000)
+    with pytest.raises(ValueError):
+        A.validate_action("click", {"x": 5000, "y": -200})
 
 
 def test_hotkey_normalization_and_modifiers():
@@ -2352,6 +2352,15 @@ def test_dev_requirements_document_full_test_dependencies():
     assert "-r requirements.txt" in dev and "pytest" in dev and "websockets" in dev and "mcp" in dev
     readme = (root / "README.md").read_text(encoding="utf-8")
     assert "requirements-dev.txt" in readme and "test_blendvoice.py" in readme
+
+
+def test_out_of_grid_coordinates_reported_not_silently_clamped():
+    from blendvoice import actions as A
+    parsed = A.parse_actions('{"action":"click","x":1210,"y":140}\n{"action":"look"}')
+    assert len(parsed.actions) == 1 and parsed.actions[0].name == "look"
+    assert any("0..1000" in e and "pixel" in e for e in parsed.errors)
+    ok = A.parse_actions('{"action":"click","x":955,"y":210}').actions
+    assert ok and ok[0].args["x"] == 955 and ok[0].args["y"] == 210
 
 
 def test_prompt_is_compact_and_screen_first(monkeypatch):

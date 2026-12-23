@@ -13,11 +13,16 @@ operator searches and keys, no add-ons.
 1. Pointer over the 3D viewport. If the helper `SCENE` shows the default Cube
    (or another object) exists, keep it unless the task says replace it; create
    the star as a separate object. `key space` -> type "Add Circle" -> `key return`.
-2. Press `key f9`; the "Add Circle" panel appears lower-left. Click its
-   **Vertices** field, Ctrl+A, type `1 0` (10 vertices), `key return`. Move the
-   pointer back over the viewport without clicking.
+2. Press `key f9`; the "Add Circle" panel appears lower-left. Double-click its
+   blue **Vertices** number field at grid about **(45, 635)** (in the 0..1000
+   grid, NOT image pixels; left side just above the bottom edge), `hotkey
+   ["control","a"]`, type `10`, `key return`. Move the pointer back over the
+   viewport without clicking.
 3. `key tab` enters Edit Mode. Read the helper line `EDIT SELECTION: verts
    10/10 selected; ...` (every vertex is already selected; do NOT press `a` now).
+   If the header/helper shows 32 vertices, the F9 Vertices field was missed:
+   do NOT delete and re-add the circle; press `key f9` again, double-click the
+   Vertices field at about (45,635), set 10, return, and look again.
 4. `key space` -> type "Checker Deselect" -> `key return`. The helper now shows
    `EDIT SELECTION: verts 5/10 selected` (every other vertex, the 5 inner points).
    If it is not found, use the menu path Select -> Checker Deselect with the

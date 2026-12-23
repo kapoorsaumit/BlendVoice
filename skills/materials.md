@@ -19,12 +19,13 @@ the pointer over the big editor, `key space` -> "Maximize Area" toggles it
 back) and `look`. Do NOT maximize Properties as a way to reach Material.
 
 ## Open the Material tab (normal layout)
-1. In the narrow Properties editor (grid roughly x 867-1000) the tab row is
-   scrolled. Put the pointer over the tab row at about (930,207) and
-   `scroll` with `dy:-2` two to three times until the sphere **Material**
-   icon is visible (check the new screenshot).
-2. `click` the sphere Material icon where the screenshot shows it (about
-   (937,205) after the scroll). `look`.
+1. In the narrow Properties editor (grid roughly x 867-1000) find the tab
+   icon row just under the Outliner (about grid y 210 on the default layout).
+   If the sphere **Material** icon is not visible, put the pointer over the
+   row at about (930,210) and `scroll` with `dy:-2` two or three times.
+2. `click` the grey sphere **Material** icon where the screenshot shows it
+   (on the default 1350x681 layout about grid **(955,210)**; do NOT use pixel
+   coordinates like 1210,140 — the grid is 0..1000). `look`.
 3. Objective check: helper shows `PROPERTIES TAB: MATERIAL`. If it shows
    another tab (e.g. RENDER), the click missed: do not click the same spot
    again — find the sphere icon in the screenshot, or scroll once more.
