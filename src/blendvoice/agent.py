@@ -449,6 +449,7 @@ class Agent:
         self._active_corrections: list[str] = []
         self._session_file: str | None = None
         self._typing_hold = False
+        self._ptt_hold = False
         self._typing_event = threading.Event()
         try:
             self.controller.user_hold = self._typing_event
@@ -626,6 +627,7 @@ class Agent:
         self._last_batch_sent_sig = ""
         self._last_batch_created_sig = ""
         self._typing_hold = False
+        self._ptt_hold = False
         self._typing_event.clear()
 
     def begin_typing_hold(self) -> None:
@@ -649,14 +651,51 @@ class Agent:
         if not self._typing_hold:
             return
         self._typing_hold = False
-        self._typing_event.clear()
+        if not self._ptt_hold:
+            self._typing_event.clear()
         self._event("typing_hold_end")
-        if self.state == "paused" and self._pause_flag.is_set() and not self._manual_pause and not self._takeover_pause:
+        if self.state == "paused" and self._pause_flag.is_set() and not self._manual_pause and not self._takeover_pause and not self._ptt_hold:
+            self._resume.set()
+            self._wake.set()
+
+    def begin_ptt_hold(self) -> None:
+        """Push-to-talk started: hold the agent and release any keys/buttons it
+        still holds, so a physically held Alt cannot turn its next G/R/S into
+        an Alt shortcut (4.2)."""
+        with self._lock:
+            self._ptt_hold = True
+            self._typing_event.set()
+            if self.state == "running":
+                self._pause_gen += 1
+                self._manual_pause = False
+                self._takeover_pause = False
+                self._resume_by_user = False
+                self._pause_flag.set()
+                was_running = True
+            else:
+                was_running = False
+        try:
+            self.controller.release_all(cancel_operation=True)
+        except Exception:
+            pass
+        if was_running:
+            self._set_state("paused", "Paused: push-to-talk is active. Release the talk key to continue.")
+            self._event("ptt_hold")
+
+    def end_ptt_hold(self) -> None:
+        if not self._ptt_hold:
+            return
+        self._ptt_hold = False
+        if not self._typing_hold:
+            self._typing_event.clear()
+        self._event("ptt_hold_end")
+        if self.state == "paused" and self._pause_flag.is_set() and not self._manual_pause and not self._takeover_pause and not self._typing_hold:
             self._resume.set()
             self._wake.set()
 
     def _queue_user(self, text: str) -> None:
         self.end_typing_hold()
+        self.end_ptt_hold()
         self._record_request(text)
         self._add_active_correction(text)
         with self._lock:
@@ -795,6 +834,7 @@ class Agent:
         if self.state != "paused":
             return
         self.end_typing_hold()
+        self.end_ptt_hold()
         with self._lock:
             self._pause_gen += 1  # invalidate any pending automatic resume
             self._resume_by_user = True

@@ -112,8 +112,9 @@ class InputController:
     """Mouse/keyboard primitives. Every public method checks the foreground
     lock before posting each OS event and checks the abort flag between events."""
 
-    def __init__(self, abort_event: threading.Event | None = None, backend=None, window_at_fn=None):
+    def __init__(self, abort_event: threading.Event | None = None, backend=None, window_at_fn=None, modifier_probe=None):
         self.abort_event = abort_event or threading.Event()
+        self.modifier_probe = modifier_probe  # tests inject; production reads GetAsyncKeyState
         self.backend = backend if backend is not None else WindowsBackend()
         # Production uses the real WindowFromPoint check; tests inject a fake.
         if window_at_fn is None and sys.platform == "win32" and backend is None:
@@ -134,6 +135,48 @@ class InputController:
             raise InputBlocked("no visible Blender window")
         self.hwnd = info.hwnd
         return info
+
+    _MOD_GROUPS = {
+        "option": ("option", "rightoption", "alt"),
+        "control": ("control", "rightcontrol"),
+        "shift": ("shift", "rightshift"),
+        "cmd": ("cmd", "rightcmd"),
+    }
+    _MOD_VKS = {
+        "option": (0x12, 0xA4, 0xA5),
+        "control": (0x11, 0xA2, 0xA3),
+        "shift": (0x10, 0xA0, 0xA1),
+        "cmd": (0x5B, 0x5C),
+    }
+
+    def _physical_modifiers(self) -> list[str]:
+        if self.modifier_probe is not None:
+            try:
+                return list(self.modifier_probe() or [])
+            except Exception:
+                return []
+        if sys.platform != "win32":
+            return []
+        try:
+            import ctypes
+
+            u = ctypes.windll.user32
+            down = []
+            for name, vks in self._MOD_VKS.items():
+                if any(u.GetAsyncKeyState(vk) & 0x8000 for vk in vks):
+                    down.append(name)
+            return down
+        except Exception:
+            return []
+
+    def _we_hold_mod(self, mod: str) -> bool:
+        group = set(self._MOD_GROUPS.get(mod, (mod,)))
+        return any(k in group for k in self.held_keys)
+
+    def _check_physical_modifiers(self) -> None:
+        for mod in self._physical_modifiers():
+            if not self._we_hold_mod(mod):
+                raise InputBlocked(f"physical modifier {mod} is held down; injected key refused")
 
     def _check(self) -> None:
         if self.user_hold is not None and self.user_hold.is_set():
@@ -169,6 +212,8 @@ class InputController:
     def _post(self, event) -> None:
         self._check()
         kind = str(getattr(event, "kind", ""))
+        if kind == "key_down":
+            self._check_physical_modifiers()
         if kind.startswith("mouse"):
             ex = getattr(event, "x", None)
             ey = getattr(event, "y", None)

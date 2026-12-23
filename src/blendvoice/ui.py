@@ -635,6 +635,10 @@ class BlendVoiceUI:
             self.listen_owner = None
             return
         self.listen_owner = owner
+        try:
+            self.agent.begin_ptt_hold()
+        except Exception:
+            pass
         self.watch.ptt_grace(1.0)
         get_logger().info("ptt listening started (%s)", owner)
         self.shell.itemconfig(self.state_item, text="● Listening…", fill=RED)
@@ -646,6 +650,10 @@ class BlendVoiceUI:
         if self.listen_owner != owner:
             return
         self.listen_owner = None
+        try:
+            self.agent.end_ptt_hold()
+        except Exception:
+            pass
         self.ptt_btn.configure(relief="raised", bg="#263145")
         self.watch.ptt_grace(1.0)
         get_logger().info("ptt listening stopped")

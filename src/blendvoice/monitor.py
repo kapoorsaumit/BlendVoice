@@ -236,6 +236,25 @@ class PttGuard:
     def active(self) -> bool:
         return self._hook is not None
 
+    def handle_key_event(self, vk: int, is_down: bool, is_up: bool, mods_down: bool,
+                         injected: bool = False, tagged: bool = False) -> bool:
+        """Return True when this talk key event must be swallowed. Injected or
+        OUR_TAG events are ignored (never treated as the user's PTT)."""
+        if injected or tagged:
+            return False
+        if vk in self.main_vks:
+            if is_down:
+                if mods_down or self.pressed:
+                    self.pressed = True
+                    self.swallowed += 1
+                    return True
+            elif is_up:
+                if self.pressed:
+                    self.pressed = False
+                    self.swallowed += 1
+                    return True
+        return False
+
     def start(self) -> bool:
         if not self.enabled or sys.platform != "win32":
             return False
@@ -286,18 +305,21 @@ class PttGuard:
             if nCode == 0:
                 try:
                     kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                    if kb.vkCode in guard.main_vks:
-                        if wParam in guard._KEYDOWN:
-                            mods_down = all(bool(user32.GetAsyncKeyState(m) & 0x8000) for m in guard.mod_vks)
-                            if mods_down or guard.pressed:
-                                guard.pressed = True
-                                guard.swallowed += 1
-                                return 1
-                        elif wParam in guard._KEYUP:
-                            if guard.pressed:
-                                guard.pressed = False
-                                guard.swallowed += 1
-                                return 1
+                    injected = bool(int(kb.flags) & 0x10)  # LLKHF_INJECTED
+                    tagged = False
+                    try:
+                        from freefall._win32 import OUR_TAG
+
+                        tagged = int(kb.dwExtraInfo or 0) == int(OUR_TAG)
+                    except Exception:
+                        pass
+                    if kb.vkCode in guard.main_vks and wParam in (guard._KEYDOWN | guard._KEYUP):
+                        mods_down = all(bool(user32.GetAsyncKeyState(m) & 0x8000) for m in guard.mod_vks)
+                        if guard.handle_key_event(
+                            int(kb.vkCode), wParam in guard._KEYDOWN, wParam in guard._KEYUP,
+                            mods_down, injected=injected, tagged=tagged,
+                        ):
+                            return 1
                 except Exception:
                     pass
             return user32.CallNextHookEx(None, nCode, wParam, lParam)

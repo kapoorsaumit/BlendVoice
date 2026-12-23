@@ -2113,6 +2113,62 @@ def test_typing_in_our_box_holds_agent_and_no_letter_reaches_blender(monkeypatch
     assert calls == ["begin", "end"]
 
 
+def test_ptt_holds_agent_releases_keys_blocks_physical_modifiers_and_guard_ignores_injected():
+    from blendvoice import agent as AM
+    from blendvoice import input_ctl as IC
+    from blendvoice import monitor as M
+    from blendvoice.config import Config
+
+    # PTT hold releases the agent's held modifiers/buttons and pauses the run
+    b = _FakeBackend()
+    ic = IC.InputController(backend=b)
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"), controller=ic)
+        ag.state = "running"
+        ic.held_keys.append("option")
+        ic.held_button = "left"
+        ag.begin_ptt_hold()
+        assert ag.state == "paused" and ag._ptt_hold and ic.user_hold.is_set()
+        assert ic.held_keys == [] and ic.held_button is None
+        assert ("key_up", "option", None) in b.events and ("mouse_up", None, "left") in b.events
+        # while PTT is held, no injected key/click is posted
+        b.events.clear()
+        with pytest.raises(IC.InputBlocked):
+            ic.key("g")
+        assert b.events == []
+        ag.end_ptt_hold()
+        assert ag._ptt_hold is False and not ic.user_hold.is_set() and ag._resume.is_set()
+    finally:
+        monkeypatch.undo()
+
+    # a physically held modifier blocks injected keys; our own held modifier is allowed
+    b2 = _FakeBackend()
+    ic2 = IC.InputController(backend=b2, modifier_probe=lambda: ["option"])
+    ic2._check = lambda: None
+    ic2._sleep = lambda s: None
+    with pytest.raises(IC.InputBlocked):
+        ic2.key("g")
+    assert b2.events == []
+    ic2.held_keys = ["control"]
+    ic2.modifier_probe = lambda: ["control"]
+    ic2.key("c")  # control is ours (already held by this hotkey), not a physical conflict
+    assert any(e[0] == "key_down" and e[1] == "c" for e in b2.events)
+
+    # PttGuard swallows the talk key but ignores injected/tagged events
+    g = M.PttGuard([0x12, 0x20])  # Alt+Space
+    assert g.handle_key_event(0x20, True, False, mods_down=True, injected=False) is True
+    assert g.pressed is True and g.swallowed == 1
+    assert g.handle_key_event(0x20, True, False, mods_down=False, injected=True) is False
+    assert g.handle_key_event(0x20, True, False, mods_down=True, tagged=True) is False
+    assert g.swallowed == 1 and g.pressed is True
+    assert g.handle_key_event(0x20, False, True, mods_down=False, injected=True) is False
+    assert g.pressed is True
+    assert g.handle_key_event(0x20, False, True, mods_down=False, injected=False) is True
+    assert g.pressed is False and g.swallowed == 2
+    assert g.handle_key_event(0x41, True, False, mods_down=True, injected=False) is False
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config
