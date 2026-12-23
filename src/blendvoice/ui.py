@@ -551,9 +551,18 @@ class BlendVoiceUI:
 
     def _on_entry_focus_in(self, _e=None) -> None:
         self._clear_placeholder()
+        try:
+            self.agent.begin_typing_hold()
+        except Exception:
+            pass
 
     def _on_entry_focus_out(self, _e=None) -> None:
+        try:
+            self.agent.end_typing_hold()
+        except Exception:
+            pass
         if self.entry.get().strip() == "":
+            self.entry.delete(0, "end")
             self.entry.delete(0, "end")
             self.entry.insert(0, self._placeholder)
             self.entry.configure(fg=GREY)
@@ -574,6 +583,10 @@ class BlendVoiceUI:
             return
         if self._maybe_answer_confirm(text):
             return
+        try:
+            self.agent.end_typing_hold()
+        except Exception:
+            pass
         if not self.config.api_key() and self.agent.state in TERMINAL:
             self._set_sub("No API key — set BLENDVOICE_API_KEY", AMBER)
             self.detail_var.set("No API key found. Set DEEPSEEK_API_KEY or BLENDVOICE_API_KEY in the environment and restart BlendVoice.")

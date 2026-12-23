@@ -448,6 +448,12 @@ class Agent:
         self._session_record = self._new_session_record()
         self._active_corrections: list[str] = []
         self._session_file: str | None = None
+        self._typing_hold = False
+        self._typing_event = threading.Event()
+        try:
+            self.controller.user_hold = self._typing_event
+        except Exception:
+            pass
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -619,8 +625,38 @@ class Agent:
         self._batch_created_object = False
         self._last_batch_sent_sig = ""
         self._last_batch_created_sig = ""
+        self._typing_hold = False
+        self._typing_event.clear()
+
+    def begin_typing_hold(self) -> None:
+        """The user focused/types in BlendVoice's own input box: immediately
+        hold the agent so no letter can reach Blender and no synthetic input
+        can be injected into our own UI (4.1)."""
+        with self._lock:
+            if self.state != "running":
+                return
+            self._typing_hold = True
+            self._typing_event.set()
+            self._pause_gen += 1
+            self._manual_pause = False
+            self._takeover_pause = False
+            self._resume_by_user = False
+            self._pause_flag.set()
+        self._set_state("paused", "Paused: you are typing in BlendVoice. Send your message or click Resume.")
+        self._event("typing_hold")
+
+    def end_typing_hold(self) -> None:
+        if not self._typing_hold:
+            return
+        self._typing_hold = False
+        self._typing_event.clear()
+        self._event("typing_hold_end")
+        if self.state == "paused" and self._pause_flag.is_set() and not self._manual_pause and not self._takeover_pause:
+            self._resume.set()
+            self._wake.set()
 
     def _queue_user(self, text: str) -> None:
+        self.end_typing_hold()
         self._record_request(text)
         self._add_active_correction(text)
         with self._lock:
@@ -758,6 +794,7 @@ class Agent:
     def resume(self) -> None:
         if self.state != "paused":
             return
+        self.end_typing_hold()
         with self._lock:
             self._pause_gen += 1  # invalidate any pending automatic resume
             self._resume_by_user = True
@@ -1651,7 +1688,10 @@ class Agent:
         """BlendVoice's Tk overlay runs in this same Python process. If the user
         clicked/typed in the overlay and it still holds the foreground, bring
         Blender back silently and continue; only refuse (FocusLost) when some
-        OTHER app or the user has the foreground."""
+        OTHER app or the user has the foreground. NEVER refocus while the user
+        is typing in our own box (their letters would land in Blender)."""
+        if self._typing_hold:
+            return False
         try:
             if self.hwnd and is_blender_foreground(self.hwnd):
                 return False
@@ -1671,6 +1711,10 @@ class Agent:
         few times; if Windows refuses, PAUSES, tells the user, and waits for
         Blender to become foreground again. Sends nothing while waiting and
         never calls the model or advances the turn."""
+        if self._typing_hold:
+            self._pause_flag.set()
+            self._pause_gate()
+            self._raise_if_control()
         if self.hwnd and is_blender_foreground(self.hwnd):
             return
         self._refocus_if_own_overlay()
@@ -2389,6 +2433,10 @@ class Agent:
                     raise RunStopped("stopped", note.message)
                 break
             except (InputBlocked, ValueError) as exc:
+                if "typing in BlendVoice" in str(exc):
+                    self._batch_feedback.append("Input held: the user is typing in BlendVoice; nothing was sent to Blender.")
+                    self._event("typing_input_held")
+                    break
                 note = self._failure.record("input:" + action.brief()[:60], f"Input failed for {action.brief()}: {exc}.")
                 self._batch_feedback.append(note.message)
                 self._event("failure", key=note.key, level=note.level)

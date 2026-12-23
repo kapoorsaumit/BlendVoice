@@ -2069,6 +2069,50 @@ def test_stop_words_accept_phrases_but_not_embedded_stop():
             assert phrase in ag._pending_user
 
 
+def test_typing_in_our_box_holds_agent_and_no_letter_reaches_blender(monkeypatch):
+    import os
+    from blendvoice import agent as AM
+    from blendvoice import input_ctl as IC
+    from blendvoice import ui as UI
+    from blendvoice.config import Config
+    from types import SimpleNamespace
+
+    b = _FakeBackend()
+    ic = IC.InputController(backend=b)
+    ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"), controller=ic)
+    ag.state = "running"
+    agh = {"h": 42}
+    ag.hwnd = 42
+    # focusing/typing in our box immediately holds (pauses) the agent
+    ag.begin_typing_hold()
+    assert ag.state == "paused" and ag._pause_flag.is_set() and ag._typing_hold is True
+    assert ic.user_hold is not None and ic.user_hold.is_set()
+    # controller refuses every key/click while held: nothing is posted
+    with pytest.raises(IC.InputBlocked):
+        ic.type_text("abc")
+    with pytest.raises(IC.InputBlocked):
+        ic.click(100, 100)
+    assert b.events == []
+    # own-overlay refocus must NEVER steal focus back to Blender while typing
+    focus_calls = []
+    monkeypatch.setattr(AM, "is_blender_foreground", lambda hwnd=None: False)
+    monkeypatch.setattr(AM, "foreground_info", lambda: (77, os.getpid(), "python.exe", "Tk"))
+    monkeypatch.setattr(AM, "focus_window", lambda hwnd: focus_calls.append(hwnd) or True)
+    assert ag._refocus_if_own_overlay() is False and focus_calls == []
+    # sending the message / unfocusing releases the hold and resumes the waiting gate
+    ag.end_typing_hold()
+    assert ag._typing_hold is False and not ic.user_hold.is_set() and ag._resume.is_set()
+    # UI entry focus handlers call the hold on the agent
+    calls = []
+    dummy = SimpleNamespace(_clear_placeholder=lambda: None, agent=SimpleNamespace(
+        begin_typing_hold=lambda: calls.append("begin"), end_typing_hold=lambda: calls.append("end")))
+    entry = SimpleNamespace(get=lambda: "x", delete=lambda *a: None, insert=lambda *a: None, configure=lambda **k: None)
+    dummy.entry = entry
+    UI.BlendVoiceUI._on_entry_focus_in(dummy)
+    UI.BlendVoiceUI._on_entry_focus_out(dummy)
+    assert calls == ["begin", "end"]
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config

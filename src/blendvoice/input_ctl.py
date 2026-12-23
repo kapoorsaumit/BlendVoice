@@ -125,6 +125,7 @@ class InputController:
         self.hwnd: int | None = None
         self.last_foreground: str = ""
         self.seq = 0
+        self.user_hold: threading.Event | None = None  # set while the user types in BlendVoice
 
     # ------------------------------------------------------------ gate helpers
     def _window(self):
@@ -135,6 +136,8 @@ class InputController:
         return info
 
     def _check(self) -> None:
+        if self.user_hold is not None and self.user_hold.is_set():
+            raise InputBlocked("input held: user is typing in BlendVoice")
         if self.abort_event.is_set():
             raise StopRequested("stop requested")
         info = self._window()
@@ -188,11 +191,14 @@ class InputController:
         with self._lock:
             if k in self.held_keys:
                 return
+            posted = False
             try:
                 self._post(OSEvent("key_down", key=k))
+                posted = True
                 self.held_keys.append(k)
             except Exception:
-                self._release_untracked([k], None)
+                if posted:
+                    self._release_untracked([k], None)
                 raise
 
     def key_up(self, key: str, untracked: bool = False) -> None:
