@@ -30,9 +30,10 @@ from PIL import ImageChops
 from .actions import Action, ActionParseError, ParsedBatch, flatten_sequence, parse_actions, sanitize_model_text
 from .config import HELPER_SCRIPT, Config
 from .coords import FrameGeometry, norm_to_screen
-from .helper_status import areas_normalized, read_status, summarize
+from .helper_status import areas_normalized, diff_status, read_status, summarize
 from .input_ctl import FocusLost, InputBlocked, InputController, StopRequested
 from .logs import get_logger
+from .monitor import any_input_held
 from .model_adapter import Cost, ModelError, VisionAdapter, create_adapter, user_content
 from .pricing import DailyBudget, estimate_upper_bound, TOKENHARBOR_FLASH, TOKENHARBOR_FREE
 from .prompt import build_system_prompt, observation_text
@@ -352,6 +353,11 @@ class Agent:
         self._recoveries = 0
         self._fallback_used = False
         self._last_props_click: tuple[float, float, str] | None = None
+        self._pause_gen = 0
+        self._manual_pause = False
+        self._takeover_pause = False
+        self._resume_by_user = False
+        self._resume_note = ""
         self._watch = None
 
     def set_watch(self, watch: Any) -> None:
@@ -470,6 +476,11 @@ class Agent:
         self._failure.reset()
         self._record_count = 0
         self._last_props_click = None
+        self._pause_gen += 1
+        self._manual_pause = False
+        self._takeover_pause = False
+        self._resume_by_user = False
+        self._resume_note = ""
 
     def _queue_user(self, text: str) -> None:
         with self._lock:
@@ -541,19 +552,78 @@ class Agent:
                 return
         self.start_task(text)
 
-    def pause(self, reason: str = "Paused") -> None:
+    def pause(self, reason: str = "Paused", auto_resume: bool = False) -> None:
         if self.state != "running":
             return
-        self._pause_flag.set()
-        self._set_state("paused", reason + " — Resume re-checks the screen before continuing.")
-        self._event("pause", reason=reason)
+        with self._lock:
+            self._pause_gen += 1
+            gen = self._pause_gen
+            self._manual_pause = not auto_resume
+            self._takeover_pause = bool(auto_resume)
+            self._resume_by_user = False
+            self._pause_flag.set()
+        if auto_resume:
+            self._set_state("paused", reason + " — will resume automatically after 2 s idle with nothing held.")
+            self._schedule_auto_resume(gen)
+        else:
+            self._set_state("paused", reason + " — Resume re-checks the screen before continuing.")
+        self._event("pause", reason=reason, auto_resume=bool(auto_resume))
+
+    def _schedule_auto_resume(self, gen: int) -> None:
+        """After a takeover pause, wait for 2 s with no user input and nothing
+        physically held, then continue automatically. A pause the user asked
+        for never calls this."""
+        watch = self._watch
+
+        def _idle() -> float:
+            mon = getattr(watch, "monitor", None)
+            try:
+                if mon is not None and hasattr(mon, "idle_for"):
+                    return float(mon.idle_for())
+            except Exception:
+                pass
+            last = getattr(mon, "last_user_input", None) if mon is not None else getattr(watch, "last_user_input", None)
+            if last is None:
+                return 999.0
+            return max(0.0, time.monotonic() - float(last))
+
+        def run() -> None:
+            while True:
+                if (
+                    self._stop_event.is_set()
+                    or self._pause_gen != gen
+                    or self.state != "paused"
+                    or not self._pause_flag.is_set()
+                ):
+                    return
+                if _idle() >= 2.0 and not any_input_held():
+                    with self._lock:
+                        if (
+                            self._stop_event.is_set()
+                            or self._pause_gen != gen
+                            or self.state != "paused"
+                            or not self._pause_flag.is_set()
+                        ):
+                            return
+                        self._resume.set()
+                        self._wake.set()
+                    self._event("auto_resume", idle_s=round(_idle(), 2))
+                    self._transcript("system", "Input idle for 2 s with nothing held — resuming automatically with a fresh look.")
+                    return
+                time.sleep(0.1)
+
+        threading.Thread(target=run, name="blendvoice-auto-resume", daemon=True).start()
 
     def resume(self) -> None:
         if self.state != "paused":
             return
-        self._resume.set()
-        self._wake.set()
-        self._event("resume")
+        with self._lock:
+            self._pause_gen += 1  # invalidate any pending automatic resume
+            self._resume_by_user = True
+            self._manual_pause = False
+            self._resume.set()
+            self._wake.set()
+        self._event("resume", by_user=True)
 
     def stop(self, reason: str = "Stopped by user") -> None:
         with self._lock:
@@ -589,9 +659,15 @@ class Agent:
                 self._user_took_over_since_edit = True
             return
         self._user_took_over_since_edit = True
-        self._transcript("system", f"Paused: you used the mouse/keyboard in Blender ({kind}).")
-        self.pause("Paused: you took over the mouse/keyboard")
-        self._event("takeover", kind=kind)
+        info = dict(getattr(self._watch, "last_takeover_info", {}) or {})
+        detail = f"{info.get('device', 'input')} {info.get('event', kind)}"
+        if info.get("distance"):
+            detail += f", distance {info.get('distance')} px"
+        if info.get("injected"):
+            detail += ", injected by other software"
+        self._transcript("system", f"Paused: you used the mouse/keyboard in Blender ({detail}).")
+        self.pause("Paused: you took over the mouse/keyboard", auto_resume=True)
+        self._event("takeover", input_kind=kind, **info)
 
     def note_undo_possible(self) -> bool:
         """Ctrl+Z is only pressed when the last change was the assistant's."""
@@ -668,6 +744,13 @@ class Agent:
         if not self._pause_flag.is_set():
             return False
         self._set_state("paused", "Paused — press Resume (or say resume) to continue.")
+        auto = self._takeover_pause and not self._resume_by_user
+        before_status = None
+        if auto:
+            try:
+                before_status = self._fresh_status(0.25)
+            except Exception:
+                before_status = None
         try:
             sig = self._capture(tag="paused")
         except Exception:
@@ -682,17 +765,36 @@ class Agent:
                 break
         self._resume.clear()
         self._pause_flag.clear()
+        with self._lock:
+            self._pause_gen += 1  # keep any auto-resume watcher from firing again
+            auto = self._takeover_pause and not self._resume_by_user
         if self._stop_event.is_set():
             raise StopRequested(self._stop_reason or "stop requested")
         self._set_state("running", "Resumed — re-checking the screen.")
-        self._event("resumed")
-        if sig is None:
-            return True
-        try:
-            now = self._capture(tag="resumed")
-        except Exception:
-            return True
-        changed = frame_changed(sig.img, now.img)
+        self._event("resumed", auto=bool(auto))
+        changed = False
+        if sig is not None:
+            try:
+                now = self._capture(tag="resumed")
+                changed = frame_changed(sig.img, now.img)
+            except Exception:
+                changed = True
+        if auto:
+            after_status = None
+            try:
+                after_status = self._fresh_status(0.35)
+            except Exception:
+                after_status = None
+            diff = diff_status(before_status, after_status)
+            self._resume_note = (
+                "AUTO-RESUMED after your takeover pause (2 s idle, nothing held). A fresh screenshot was taken. "
+                f"Blender window during pause: {'changed' if changed else 'unchanged'}; helper: {diff}."
+            )
+            self._event("auto_resumed", changed=bool(changed), diff=diff)
+        with self._lock:
+            self._takeover_pause = False
+            self._manual_pause = False
+            self._resume_by_user = False
         return changed
 
     # ------------------------------------------------------------------ capture / helper
@@ -929,8 +1031,14 @@ class Agent:
                                 raise RunStopped("error", f"Blender is not available: {msg}")
                     # ---- pause before planning
                     if self._pause_flag.is_set():
-                        self._pause_gate()
+                        changed = self._pause_gate()
                         self._raise_if_control()
+                        note = self._resume_note
+                        self._resume_note = ""
+                        if note:
+                            feedback.append(note)
+                        elif changed:
+                            feedback.append("Resumed after Pause: the Blender window changed while paused; a fresh screenshot follows.")
                     verifying = self._verify_summary is not None
                     if verifying:
                         claim = self._verify_summary or ""
@@ -1430,10 +1538,15 @@ class Agent:
             if self._pause_flag.is_set():
                 changed = self._pause_gate()
                 self._raise_if_control()
+                note = self._resume_note
+                self._resume_note = ""
+                if note:
+                    self._batch_feedback.append(note)
                 if changed:
-                    self._batch_feedback.append(
-                        "Resumed after Pause: the Blender window changed while paused, so the remaining planned actions were discarded and a fresh screenshot follows."
-                    )
+                    if not note:
+                        self._batch_feedback.append(
+                            "Resumed after Pause: the Blender window changed while paused, so the remaining planned actions were discarded and a fresh screenshot follows."
+                        )
                     self._prev_frame = None
                     break
             name = action.name

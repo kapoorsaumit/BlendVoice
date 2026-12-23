@@ -207,6 +207,86 @@ def summarize(status: dict[str, Any] | None, note: str = "") -> str:
     return "\n".join(lines)
 
 
+def _objects_map(status: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    for o in (status or {}).get("scene_objects") or []:
+        if isinstance(o, dict) and o.get("name"):
+            out[str(o["name"])] = o
+    return out
+
+
+def _fmt_vec(v: Any) -> str:
+    try:
+        return "[" + ", ".join(f"{float(x):.3f}" for x in v) + "]"
+    except Exception:
+        return str(v)
+
+
+def _mats(o: dict[str, Any]) -> list[str]:
+    info = o.get("material_info")
+    if isinstance(info, list) and info:
+        return [f"{m.get('name', '?')}={m.get('diffuse_hex', '?')}" for m in info if isinstance(m, dict)]
+    return [str(m) for m in (o.get("materials") or [])]
+
+
+def diff_status(before: dict[str, Any] | None, after: dict[str, Any] | None) -> str:
+    """Short CREATED / CHANGED / DELETED / MODE / SELECTION summary between two
+    helper payloads (used to tell the model what changed after a pause and to
+    give stale-fact feedback). Returns NOTHING CHANGED when equal."""
+    if not before or not after:
+        return "no helper facts to compare"
+    parts: list[str] = []
+    b_objs, a_objs = _objects_map(before), _objects_map(after)
+    created = sorted(set(a_objs) - set(b_objs))
+    deleted = sorted(set(b_objs) - set(a_objs))
+    if created:
+        parts.append("CREATED: " + ", ".join(created))
+    if deleted:
+        parts.append("DELETED: " + ", ".join(deleted))
+    changed: list[str] = []
+    for name in sorted(set(a_objs) & set(b_objs)):
+        b, a = b_objs[name], a_objs[name]
+        bits: list[str] = []
+        for key, label in (("location", "location"), ("dimensions", "dimensions")):
+            bv, av = b.get(key), a.get(key)
+            if bv is not None and av is not None:
+                try:
+                    if any(abs(float(x) - float(y)) > 1e-3 for x, y in zip(bv, av)) or len(bv) != len(av):
+                        bits.append(f"{label} {_fmt_vec(bv)} -> {_fmt_vec(av)}")
+                except Exception:
+                    if bv != av:
+                        bits.append(f"{label} {bv} -> {av}")
+        bm, am = _mats(b), _mats(a)
+        if bm != am:
+            bits.append(f"materials {bm} -> {am}")
+        if b.get("type") != a.get("type"):
+            bits.append(f"type {b.get('type')} -> {a.get('type')}")
+        if bits:
+            changed.append(f"{name} (" + "; ".join(bits) + ")")
+    if changed:
+        parts.append("CHANGED: " + ", ".join(changed))
+    if str(before.get("mode", "")) != str(after.get("mode", "")):
+        parts.append(f"MODE: {before.get('mode')} -> {after.get('mode')}")
+    b_sel = sorted(str(o.get("name")) for o in (before.get("selected_objects") or []) if isinstance(o, dict) and o.get("name"))
+    a_sel = sorted(str(o.get("name")) for o in (after.get("selected_objects") or []) if isinstance(o, dict) and o.get("name"))
+    b_es, a_es = before.get("edit_selection"), after.get("edit_selection")
+    if b_sel != a_sel or b_es != a_es:
+        sel = f"SELECTION: objects {b_sel} -> {a_sel}"
+        if a_es:
+            sel += "; edit verts %s/%s -> %s/%s" % (
+                (b_es or {}).get("verts", {}).get("selected", "?"),
+                (b_es or {}).get("verts", {}).get("total", "?"),
+                a_es.get("verts", {}).get("selected", "?"),
+                a_es.get("verts", {}).get("total", "?"),
+            )
+        parts.append(sel)
+    ba = (before.get("active_object") or {}).get("name")
+    aa = (after.get("active_object") or {}).get("name")
+    if ba != aa:
+        parts.append(f"ACTIVE: {ba} -> {aa}")
+    return "; ".join(parts) if parts else "NOTHING CHANGED"
+
+
 def viewport_center(status: dict[str, Any] | None) -> tuple[float, float] | None:
     if not status:
         return None

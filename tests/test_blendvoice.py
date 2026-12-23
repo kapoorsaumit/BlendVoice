@@ -1268,6 +1268,116 @@ def test_input_controller_checks_window_under_pointer_belongs_to_blender(monkeyp
     assert ("mouse_down", None, "left") in b3.events and b3.events[-1][0] == "mouse_up"
 
 
+def test_takeover_logs_trigger_details_and_ignores_jitter(monkeypatch):
+    import time
+    from blendvoice import monitor as M
+
+    taken = []
+    w = M.InputWatch(on_takeover=lambda kind: taken.append(kind), on_kill=lambda: None, is_active=lambda: True, ptt_vks=[0x12, 0x20])
+    monkeypatch.setattr(M, "foreground_info", lambda: (1, 2, "blender.exe", "Blender"))
+    seq = iter([(0, 0), (0, 0), (120, 100), (120, 100)])
+    monkeypatch.setattr(M, "_cursor_pos", lambda: next(seq))
+    w.monitor.last_event_meta = {"injected": True, "device": "mouse"}
+    for _ in range(3):
+        w._on_input("mouse_move", None, time.monotonic())
+    assert taken == ["mouse_move"]
+    info = w.last_takeover_info
+    assert info["device"] == "mouse" and info["event"] == "mouse_move"
+    assert info["distance"] >= 40 and info["injected"] is True and info["injected_by"] == "other-software"
+    # tiny jitter (3+ moves but < 40 px travel) never counts as a takeover
+    taken.clear()
+    w2 = M.InputWatch(on_takeover=lambda kind: taken.append(kind), on_kill=lambda: None, is_active=lambda: True, ptt_vks=[0x12, 0x20])
+    monkeypatch.setattr(M, "_cursor_pos", lambda: (52, 51))
+    for _ in range(6):
+        w2._on_input("mouse_move", None, time.monotonic())
+    assert taken == [] and w2.last_takeover_info == {}
+
+
+def test_takeover_auto_resumes_after_idle_but_manual_pause_waits(monkeypatch):
+    import time
+    from blendvoice import agent as AM
+    from blendvoice.config import Config
+    from types import SimpleNamespace
+
+    held = {"v": False}
+    monkeypatch.setattr(AM, "any_input_held", lambda: held["v"])
+
+    class Mon:
+        def __init__(self, idle):
+            self.idle = idle
+            self.last_user_input = time.monotonic() - idle
+
+        def idle_for(self):
+            return self.idle
+
+    def make(idle=3.0):
+        ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+        watch = SimpleNamespace(
+            monitor=Mon(idle),
+            last_takeover_info={"device": "keyboard", "event": "key_down", "distance": 0, "injected": False},
+        )
+        ag.set_watch(watch)
+        ag.state = "running"
+        return ag
+
+    # idle >= 2 s and nothing held -> automatic resume (fresh look is done by _pause_gate)
+    ag = make(3.0)
+    ag.user_takeover("key_down")
+    assert ag.state == "paused" and ag._manual_pause is False and ag._takeover_pause is True
+    assert ag._resume.wait(1.0), "auto-resume should fire after 2 s idle"
+    # while a key/button is physically held, do NOT auto-resume; once released it resumes
+    held["v"] = True
+    ag2 = make(5.0)
+    ag2.user_takeover("mouse_down")
+    assert not ag2._resume.wait(0.35) and ag2.state == "paused"
+    held["v"] = False
+    assert ag2._resume.wait(1.0)
+    # a pause the user asked for still waits for an explicit Resume
+    held["v"] = False
+    ag3 = make(999.0)
+    ag3.pause("user said pause")
+    time.sleep(0.35)
+    assert ag3.state == "paused" and not ag3._resume.is_set()
+    ag3.resume()
+    assert ag3._resume.is_set()
+
+
+def test_diff_status_and_auto_resume_note_tell_model_what_changed(monkeypatch):
+    from blendvoice import agent as AM
+    from blendvoice import helper_status as HS
+    from blendvoice.config import Config
+    from types import SimpleNamespace
+
+    before = sample_status()
+    after = sample_status()
+    after["mode"] = "EDIT_MESH"
+    after["selected_objects"] = [{"name": "Star", "type": "MESH"}]
+    after["scene_objects"] = list(before["scene_objects"]) + [
+        {"name": "Star", "type": "MESH", "location": [0, 0, 0], "dimensions": [1.8, 1.8, 0.3], "material_info": []}
+    ]
+    after["scene_objects"][0] = dict(after["scene_objects"][0], dimensions=[2.0, 2.0, 2.0], location=[0, 0, 1.0])
+    diff = HS.diff_status(before, after)
+    assert "CREATED: Star" in diff and "CHANGED: Cube" in diff and "location" in diff
+    assert "MODE: OBJECT -> EDIT_MESH" in diff and "SELECTION" in diff
+    empty = HS.diff_status(sample_status(), sample_status())
+    assert empty == "NOTHING CHANGED" or "CHANGED" not in empty
+
+    ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"))
+    ag._pause_flag.set()
+    ag._resume.set()
+    ag._takeover_pause = True
+    ag.state = "paused"
+    seq_frames = iter([SimpleNamespace(img=object()), SimpleNamespace(img=object())])
+    seq_status = iter([before, after])
+    monkeypatch.setattr(ag, "_capture", lambda tag="frame": next(seq_frames))
+    monkeypatch.setattr(ag, "_fresh_status", lambda wait=0.3: next(seq_status))
+    monkeypatch.setattr(AM, "frame_changed", lambda a, b: True)
+    assert ag._pause_gate() is True
+    note = ag._resume_note
+    assert "AUTO-RESUMED" in note and "CREATED: Star" in note and "changed" in note
+    assert ag._takeover_pause is False and ag._manual_pause is False
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config

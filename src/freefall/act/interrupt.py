@@ -31,6 +31,7 @@ class UserInputMonitor:
         self.on_user_input = on_user_input
         self.on_kill = on_kill
         self.last_user_input: float | None = None  # time.monotonic
+        self.last_event_meta: dict = {}
         self.user_events = 0
         self.error: str | None = None
         self._loop = None
@@ -38,9 +39,14 @@ class UserInputMonitor:
         self._ready = threading.Event()
 
     # Exposed for tests: feed a synthetic event description.
-    def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None) -> None:
+    def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None,
+               injected: bool = False, extra: dict | None = None) -> None:
         if tagged:
             return
+        meta = {"injected": bool(injected), "tagged": False}
+        if extra:
+            meta.update(extra)
+        self.last_event_meta = meta
         now = time.monotonic() if now is None else now
         if kind == "key_down" and keycode == ESC_KEYCODE:
             if self.killswitch.on_escape(now) and self.on_kill:

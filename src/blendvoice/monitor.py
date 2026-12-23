@@ -18,9 +18,28 @@ from typing import Callable
 from freefall.act.interrupt import UserInputMonitor
 from freefall.safety.killswitch import KillSwitch
 
+from .logs import get_logger
 from .windows import foreground_info
 
 VK_F8 = 0x77
+
+
+def any_input_held() -> bool:
+    """True when any physical mouse button or keyboard key is currently down
+    (GetAsyncKeyState). Used to wait for "2 s idle with nothing held" before
+    auto-resuming after a takeover pause; tests monkeypatch this."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        u = ctypes.windll.user32
+        for vk in list(range(0x01, 0x07)) + list(range(0x08, 0xFE)):
+            if u.GetAsyncKeyState(vk) & 0x8000:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _cursor_pos() -> tuple[int, int]:
@@ -68,6 +87,7 @@ class InputWatch:
         self._lock = threading.Lock()
         self.started = False
         self.takeovers = 0
+        self.last_takeover_info: dict = {}
 
     _MOD_FAMILY = {0xA0: 0x10, 0xA1: 0x10, 0xA2: 0x11, 0xA3: 0x11, 0xA4: 0x12, 0xA5: 0x12}
 
@@ -102,6 +122,7 @@ class InputWatch:
 
     def _on_input(self, kind: str, keycode: int | None, at: float) -> None:
         now = time.monotonic()
+        moved = 0
         with self._lock:
             if now < self._suppress_until:
                 return
@@ -128,6 +149,7 @@ class InputWatch:
                 ox, oy = self._move_origin
                 moved = max(abs(cx - ox), abs(cy - oy))
                 if self._move_streak < 3 or moved < 40:
+                    # Tiny hand jitter/touchpad wobble: ignored (still logged at debug).
                     return
             else:
                 self._move_streak = 0
@@ -145,6 +167,22 @@ class InputWatch:
             self._move_streak = 0
             self._move_origin = None
         self.takeovers += 1
+        meta = dict(getattr(self.monitor, "last_event_meta", {}) or {})
+        device = meta.get("device") or ("mouse" if kind.startswith("mouse") or kind == "scroll" else "keyboard")
+        injected = bool(meta.get("injected", False))
+        info = {
+            "device": device,
+            "event": kind,
+            "keycode": keycode,
+            "distance": int(moved) if kind == "mouse_move" else 0,
+            "injected": injected,
+            "injected_by": "other-software" if injected else "real-or-untagged",
+        }
+        self.last_takeover_info = info
+        try:
+            get_logger().info("takeover_trigger %s", info)
+        except Exception:
+            pass
         try:
             self.on_takeover(kind)
         except Exception:
