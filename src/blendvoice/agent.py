@@ -43,6 +43,7 @@ from .safety import Decision, GateContext, check_action
 from .skills import Skill, load_skills, select_skills
 from .windows import (
     BlenderWindow,
+    blender_window_warning,
     capture_blender_window,
     discover_blender,
     find_blender_window,
@@ -450,6 +451,7 @@ class Agent:
         self._session_file: str | None = None
         self._typing_hold = False
         self._ptt_hold = False
+        self._version_warned = False
         self._typing_event = threading.Event()
         try:
             self.controller.user_hold = self._typing_event
@@ -1108,13 +1110,27 @@ class Agent:
             time.sleep(0.2)
         return None
 
+    def _warn_window_version(self, win) -> str:
+        if self._version_warned or win is None:
+            return ""
+        try:
+            warning = blender_window_warning(win)
+        except Exception:
+            warning = ""
+        if warning:
+            self._version_warned = True
+            self._transcript("system", warning)
+            self._event("blender_version_warning", message=warning, pid=win.pid)
+            return " " + warning
+        return ""
+
     def _launch_or_focus(self) -> str:
         win = self._window()
         if win is not None:
             self._suppress_takeover(0.8)
             ok = focus_window(win.hwnd)
             self._event("focus", ok=ok, pid=win.pid)
-            return f"Blender 2.79 is already running (pid {win.pid}); " + ("focused it." if ok else "could not bring it to the foreground.")
+            return f"Blender 2.79 is already running (pid {win.pid}); " + ("focused it." if ok else "could not bring it to the foreground.") + self._warn_window_version(win)
         exe = discover_blender()
         if not exe:
             return "LAUNCH FAILED: blender.exe not found. Set BLENDVOICE_BLENDER_EXE to the Blender 2.79 executable."
@@ -1288,6 +1304,7 @@ class Agent:
                             win = self._window()
                             if win is None or win.minimized:
                                 raise RunStopped("error", f"Blender is not available: {msg}")
+                    self._warn_window_version(win)
                     # ---- pause before planning
                     if self._pause_flag.is_set():
                         changed = self._pause_gate()

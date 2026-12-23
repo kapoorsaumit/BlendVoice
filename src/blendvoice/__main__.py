@@ -179,10 +179,14 @@ def run_check(config: Config) -> int:
     exe = discover_blender()
     print(f"blender: {exe or 'NOT FOUND (set BLENDVOICE_BLENDER_EXE)'}")
     try:
-        from .windows import find_blender_windows
+        from .windows import blender_window_warning, find_blender_windows
 
         wins = find_blender_windows()
         print(f"blender windows: {[(w.pid, w.client_size, w.title) for w in wins] or 'none running'}")
+        for w in wins:
+            warn = blender_window_warning(w)
+            if warn:
+                print(warn)
     except Exception as exc:
         print(f"blender windows: error {exc}")
     print(f"helper script: {HELPER_SCRIPT} ({'present' if HELPER_SCRIPT.is_file() else 'MISSING'}) enabled={config.helper_enabled}")

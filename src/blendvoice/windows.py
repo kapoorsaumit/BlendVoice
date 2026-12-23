@@ -193,12 +193,77 @@ def focus_window(hwnd: int, timeout: float = 1.5) -> bool:
 
 
 # ------------------------------------------------------------------ launching
+_BLENDER_VERSION_CACHE: dict[str, tuple[tuple[int, ...] | None, float]] = {}
+
+
+def parse_blender_version(text: str) -> tuple[int, ...] | None:
+    """Parse a Blender version tuple from --version output / helper string."""
+    import re
+
+    m = re.search(r"Blender\s+(\d+)\.(\d+)(?:\.(\d+))?", str(text or ""), re.I)
+    if not m:
+        return None
+    return tuple(int(g) for g in m.groups() if g is not None)
+
+
+def blender_exe_version(exe: str) -> tuple[int, ...] | None:
+    """Run blender.exe --version (headless, no window) and parse the version.
+    Cached by path+mtime; never infers the version from path text."""
+    if not exe:
+        return None
+    try:
+        st = os.stat(exe)
+        stamp = float(st.st_mtime)
+    except Exception:
+        return None
+    cached = _BLENDER_VERSION_CACHE.get(exe)
+    if cached and cached[1] == stamp:
+        return cached[0]
+    version = None
+    try:
+        import subprocess
+
+        kwargs: dict = {"capture_output": True, "text": True, "timeout": 5}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run([exe, "--version"], **kwargs)
+        version = parse_blender_version((proc.stdout or "") + "\n" + (proc.stderr or ""))
+    except Exception:
+        version = None
+    _BLENDER_VERSION_CACHE[exe] = (version, stamp)
+    return version
+
+
+def version_warning(version: tuple[int, ...] | None, exe: str = "") -> str:
+    """Return a warning when a Blender build is not 2.79, else ''."""
+    if version and tuple(version[:2]) != (2, 79):
+        ver = ".".join(str(v) for v in version)
+        return (
+            f"WARNING: {'Blender at ' + exe + ' is' if exe else 'the open Blender window is'} version {ver}, "
+            "not 2.79. BlendVoice's fixed skills/coordinates target Blender 2.79b."
+        )
+    return ""
+
+
+def blender_window_warning(win: "BlenderWindow | None") -> str:
+    if win is None:
+        return ""
+    try:
+        import psutil
+
+        exe = psutil.Process(int(win.pid)).exe()
+        ver = blender_exe_version(exe)
+        return version_warning(ver, exe)
+    except Exception:
+        return ""
+
+
 def discover_blender() -> str | None:
     """Locate blender.exe without touching user projects or the registry.
 
-    Order: explicit env, PATH, then common install roots (including E:\\blender
-    because this machine keeps portable builds there).
-    """
+    Order: explicit env override, PATH, then common install roots. Candidates
+    are ranked by the version parsed from blender.exe --version, preferring
+    Blender 2.79 (the supported target); path text is never used to rank."""
     for var in ("BLENDVOICE_BLENDER_EXE", "BLENDER_EXE"):
         p = os.environ.get(var)
         if p and Path(p).is_file():
@@ -216,12 +281,22 @@ def discover_blender() -> str | None:
     ]
     hits: list[str] = []
     for pat in patterns:
-        hits.extend(glob.glob(pat))
+        for h in glob.glob(pat):
+            if h not in hits:
+                hits.append(h)
     if not hits:
         return None
-    # Newest version first (2.79 < 2.80 < 5.2 lexicographically after sort).
-    hits.sort(reverse=True)
-    return hits[0]
+    ranked: list[tuple[tuple[int, ...] | None, str]] = [(blender_exe_version(h), h) for h in hits]
+
+    def sort_key(item: tuple[tuple[int, ...] | None, str]):
+        ver, path = item
+        if ver is None:
+            return (0, (0,), path)
+        # Prefer exactly 2.79; otherwise the newest parsed version wins.
+        return (2 if tuple(ver[:2]) == (2, 79) else 1, ver, path)
+
+    ranked.sort(key=sort_key, reverse=True)
+    return ranked[0][1]
 
 
 def launch_blender(

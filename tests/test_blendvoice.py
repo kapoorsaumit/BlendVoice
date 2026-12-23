@@ -2169,6 +2169,34 @@ def test_ptt_holds_agent_releases_keys_blocks_physical_modifiers_and_guard_ignor
     assert g.handle_key_event(0x41, True, False, mods_down=True, injected=False) is False
 
 
+def test_blender_discovery_uses_parsed_version_and_warns_non_279(tmp_path, monkeypatch):
+    from blendvoice import windows as W
+
+    assert W.parse_blender_version("Blender 2.79 (sub 0)") == (2, 79)
+    assert W.parse_blender_version("Blender 5.2.1") == (5, 2, 1)
+    assert W.parse_blender_version("no version here") is None
+    assert W.version_warning((2, 79)) == ""
+    assert "WARNING" in W.version_warning((3, 6, 0), "x.exe") and "not 2.79" in W.version_warning((3, 6, 0))
+
+    p_high_path = tmp_path / "Blender-9.9" / "blender.exe"
+    p_low_path = tmp_path / "blender-2.79" / "blender.exe"
+    for p in (p_high_path, p_low_path):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("dummy")
+    monkeypatch.delenv("BLENDVOICE_BLENDER_EXE", raising=False)
+    monkeypatch.delenv("BLENDER_EXE", raising=False)
+    monkeypatch.setattr(W.shutil, "which", lambda name: None)
+    monkeypatch.setattr(W.glob, "glob", lambda pat: [str(p_high_path), str(p_low_path)] if pat.startswith("C:") else [])
+    versions = {str(p_high_path): (2, 79, 0), str(p_low_path): (5, 2, 0)}
+    monkeypatch.setattr(W, "blender_exe_version", lambda exe: versions.get(str(exe)))
+    # path text says 9.9 > 2.79, but parsed version prefers the real 2.79 build
+    assert W.discover_blender() == str(p_high_path)
+    # with no 2.79 build, newest parsed version wins (3.6 > 2.80) regardless of path text
+    versions[str(p_high_path)] = (2, 80, 0)
+    versions[str(p_low_path)] = (3, 6, 0)
+    assert W.discover_blender() == str(p_low_path)
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config
