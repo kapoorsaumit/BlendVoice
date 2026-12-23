@@ -215,8 +215,12 @@ def check_hotkey(keys: list[str], ctx: GateContext) -> Decision:
         return Decision("block", f"{label} is a system key combination; not allowed.")
     if mains == {"q"} and "control" in mods:
         return Decision("confirm", f"{label} quits Blender.", "Quit Blender? Unsaved changes will be lost.")
+    if mains == {"f4"} and "shift" in mods:
+        return Decision("block", f"{label} opens Blender's Python Console; BlendVoice edits only through the visible UI, never a console.")
     if mains == {"f4"} and "option" in mods:
         return Decision("confirm", f"{label} closes the Blender window.", "Close Blender? Unsaved changes will be lost.")
+    if mains == {"p"} and ("option" in mods or "alt" in mods):
+        return Decision("block", f"{label} runs a script in the Text Editor; BlendVoice never runs text scripts.")
     if mains == {"n"} and "control" in mods and ctx.mode == "EDIT_MESH":
         # In mesh Edit Mode (confirmed by the helper) Ctrl+N is Mesh > Normals >
         # Recalculate Outside; it does not open a file.
@@ -263,6 +267,8 @@ def check_type(text: str, ctx: GateContext) -> Decision:
     for token in _FORBIDDEN_TYPED:
         if token in low:
             return Decision("block", f"Typed text asks for {token!r}: BlendVoice never uses a terminal, system tools, factory reset or add-on installation.")
+    if re.search(r"\b(python console|interactive console|run script|run script \(text\)|run script in console)\b", low) or low.strip(" .!?") == "console":
+        return Decision("block", "Typed text opens the Python Console or runs a text script; BlendVoice edits only through the visible mouse and keyboard, never scripts or a console.")
     if re.search(r"\b(delete|remove|erase)\b", low):
         return _typed_delete_gate(ctx, text)
     for token in _CONFIRM_TYPED:

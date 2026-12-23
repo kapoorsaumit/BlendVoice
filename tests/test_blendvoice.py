@@ -1780,6 +1780,23 @@ def test_local_bridge_off_by_default_and_requires_json_token_and_allowed_origin(
         br.stop()
 
 
+def test_python_console_and_text_script_routes_blocked():
+    from blendvoice import safety as S
+    from blendvoice import actions as A
+
+    c = ctx(helper=sample_status())
+    for keys in (["shift", "f4"], ["option", "p"]):
+        assert S.check_hotkey(keys, c).blocked, keys
+    for text in ("Python Console", "Console", "Run Script", "Run Script (Text)", "Interactive Console"):
+        assert S.check_type(text, c).blocked, text
+    seq = A.parse_actions('{"action":"sequence","keys":[{"hotkey":["shift","f4"]}]}').actions[0]
+    assert S.check_action(seq, c).blocked
+    # ordinary shortcuts still work (not over-blocked)
+    assert S.check_hotkey(["shift", "z"], c).allowed
+    assert S.check_hotkey(["control", "z"], c).allowed
+    assert S.check_type("Add Cube", c).allowed
+
+
 def test_prompt_is_compact_and_screen_first(monkeypatch):
     from blendvoice import prompt as P
     from blendvoice.config import Config
