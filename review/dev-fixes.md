@@ -36,17 +36,18 @@ Final code commit: **`45dc320`** (plus review docs). `tests/test_blendvoice.py`:
 
 ## Live dev attempts (all recorded in `~/.blendvoice/runs`)
 - **A1 cube:** `20261224-023108-01`, `112521-01`, `112608-02`: **3 PASS**; Cube z=1, dims 2×2×2, done (~20 s, 3–5 turns).
-- **A2/A3 star:** fails `023301-02` (old skill context; fixed `e0c702d`), `023944-01` (F9 missed; fixed coords `df23024`), then **PASS** `030932-01` (24 turns), `112648-03` (31 turns), `112946-04` (23 turns); each done, Circle dims 1.902×1.809×0.3, gold #D4A017, default Cube kept. Panel was expanded before submit and auto-collapsed at run start (same path covers collapsed/expanded).
+- **A4 thickness:** `20261224-120406-02` “Make it thicker.” **PASS** (Circle z 0.3→0.9, xy 1.902×1.809 unchanged); `120447-03` “A bit less.” **PASS** (only z 0.9→0.54, xy unchanged); session context carried thickness across tasks.
+- **A2/A3 star:** fails `023301-02` (old skill context; fixed `e0c702d`), `023944-01` (F9 missed; fixed coords `df23024`), then **PASS** `030932-01` (24 turns), `112648-03` (31 turns), `112946-04` (23 turns), `120106-01` (26 turns); each done, Circle dims 1.902×1.809×0.3, gold #D4A017, default Cube kept. Panel was expanded before submit and auto-collapsed at run start.
 - **A5 gold:** fail `024459-01` (pixel coords clamped; fixed `df23024`/`8b740c0`), **PASS** `030800-01` (8 turns, #FFD700); fail `113211-05` (UI tab changes not in helper diff; fixed `94fc297`), fail `113805-01` (wrong tab coordinate; fixed `45dc320`), **PASS** `114259-01` (30 turns, #FFD700).
 - **A6 chair:** fail `024631-01` (delete-all plan denied, no chair), **PASS** `031346-01` (22 turns, done; seat Cube.001 1×1×0.1, legs Cube.002–005 0.1×0.1×0.5, backrest Cube.006 1×0.1×0.8; default Cube kept).
 - **A8 house (information):** `024954-01` fail (stale Maximize route fixed `540feb4`), `031649-01` fail: 40-turn limit; only Cube 4.8×3.6×2.6 + Cube.001 2.4×0.119×2.6; no bucket/broom/washing clothes; Edit Mode deletes of Cube blocked by safety twice.
-- **Calibration during live:** measured default Material tab click grid (920,213); confirmed clicks at 894 hit CONSTRAINT tab.
+- **Esc Esc stop:** run `20261224-120826-06` during house task: two injected Esc presses triggered `stop reason='Esc pressed twice'`, state stopped, run exited; event logged as injected keyboard key_down. Takeover mouse simulation at 12 s did not register a takeover (no takeover event in `120646-05`); live takeover/auto-resume still needs a real hand. Calibration measured Material tab grid (920,213); clicks at 894 hit CONSTRAINT tab.
 
 ## Gates / final checks
 - **Gate 1:** cube 3/3; star 3/3 (single-path expanded-start/auto-collapse); gold pass 2 of 5 attempts on final fixes (3/3 gate NOT met); chair 1/1 (needs 2/3); house failed; 30 random stops/B4, takeover auto-resume 5/5 and no-false-done live checks NOT completed. **Gate 1 NOT fully passed.**
 - Gates 2–4 live checks not completed: delete prompt and close=no observed; undo, backup, typed/voice confirm, browser bridge, stale timeout live, stop/new-task 10×, stop words, reload watcher, typing hold, PTT, Stop timing, microphone/voice not run live.
 - REPLAY unavailable (test-PC evidence folder absent); MODEL ONLY not run; real Stop time not measured; full upstream pytest not installed/run.
-- **Still fails/flaky:** house build; gold material navigation unreliable (needed 2 fixes, 2/5 attempts passed); selection/star reliability generally poor (2 fails before 3 passes). Gates not met; do not claim live pass for the suite.
+- **Still fails/flaky:** house build; gold material navigation unreliable (needed 2 fixes, 2/5 attempts passed); selection/star reliability poor (2 fails before 4 passes). Gates not met; do not claim live pass for the suite.
 
 ## Riskiest changes
 Coordinate validation drops out-of-grid actions; UI helper diff now includes Properties tab/maximized area; delete/undo depend on helper freshness/selection names; per-key waits add latency; done heuristics can over/under-reject; click-through/pointer checks need real DPI confirmation; per-run join can refuse while old run alive; PTT/input holds refuse keys while physical modifiers are down.
