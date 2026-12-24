@@ -16,8 +16,8 @@ git pull --ff-only
 git log -1 --oneline
 ```
 
-The final code commit is **`8b740c0`** (the review-docs commit on top changes no
-`src/`, `helper/` or `skills/` files; verify `git diff 8b740c0 -- src helper skills`
+The final code commit is **`45dc320`** (the review-docs commit on top changes no
+`src/`, `helper/` or `skills/` files; verify `git diff 45dc320 -- src helper skills`
 is empty). Then:
 
 ```powershell
@@ -156,9 +156,10 @@ not reach the agent (401/403/CORS blocked). Also check bridge stays off when
     no audio sent to a remote provider.
 
 ## Pass reporting
-For each item write: commit tested (`8b740c0`), PC/resolution/scaling, exact
+For each item write: commit tested (`45dc320`), PC/resolution/scaling, exact
 request, run id, helper facts + screenshot check, pass/fail, and time/turns.
 Keep old `27ab082` results separate; never call a REPLAY or offline/UNIT result
 a live pass.
+
 
 
