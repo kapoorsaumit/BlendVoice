@@ -284,6 +284,12 @@ def diff_status(before: dict[str, Any] | None, after: dict[str, Any] | None) -> 
     aa = (after.get("active_object") or {}).get("name")
     if ba != aa:
         parts.append(f"ACTIVE: {ba} -> {aa}")
+    bpc, apc = str(before.get("properties_context", "") or ""), str(after.get("properties_context", "") or "")
+    if bpc != apc:
+        parts.append(f"UI: PROPERTIES TAB {bpc or '?'} -> {apc or '?'}")
+    bma, ama = str(before.get("maximized_area", "") or ""), str(after.get("maximized_area", "") or "")
+    if bma != ama:
+        parts.append(f"UI: MAXIMIZED AREA {bma or 'none'} -> {ama or 'none'}")
     return "; ".join(parts) if parts else "NOTHING CHANGED"
 
 

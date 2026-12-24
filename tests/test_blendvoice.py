@@ -1819,6 +1819,9 @@ def test_stale_facts_after_last_input_timeout_and_fact_labels(monkeypatch):
     diff = HS.diff_status(before, after)
     assert "CREATED: Star" in diff and "DELETED: Cube" in diff and "MODE: OBJECT -> EDIT_MESH" in diff and "SELECTION" in diff
     assert HS.diff_status(after, after) == "NOTHING CHANGED"
+    ui_before = sample_status(); ui_before["properties_context"] = "RENDER"
+    ui_after = sample_status(); ui_after["properties_context"] = "MATERIAL"
+    assert "UI: PROPERTIES TAB RENDER -> MATERIAL" in HS.diff_status(ui_before, ui_after)
 
     ag = AM.Agent(Config(), adapter=MA.VisionAdapter("m", "k", "https://x"))
     monkeypatch.setattr(ag, "_window", lambda: SimpleNamespace(pid=1))
