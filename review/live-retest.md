@@ -16,8 +16,8 @@ git pull --ff-only
 git log -1 --oneline
 ```
 
-The final code commit is **`45dc320`** (the review-docs commit on top changes no
-`src/`, `helper/` or `skills/` files; verify `git diff 45dc320 -- src helper skills`
+The final code commit is **`79e3822`** (Token Harbor default endpoint). Set your Token Harbor key yourself: `$env:BLENDVOICE_API_KEY = "thk_..."` before running the UI/bridge (base URL defaults to `https://tokenharbor.ai`; official DeepSeek requires `$env:BLENDVOICE_BASE_URL="https://api.deepseek.com"`). (the review-docs commit on top changes no
+`src/`, `helper/` or `skills/` files; verify `git diff 79e3822 -- src helper skills`
 is empty). Then:
 
 ```powershell
@@ -156,10 +156,12 @@ not reach the agent (401/403/CORS blocked). Also check bridge stays off when
     no audio sent to a remote provider.
 
 ## Pass reporting
-For each item write: commit tested (`45dc320`), PC/resolution/scaling, exact
+For each item write: commit tested (`79e3822`), PC/resolution/scaling, exact
 request, run id, helper facts + screenshot check, pass/fail, and time/turns.
 Keep old `27ab082` results separate; never call a REPLAY or offline/UNIT result
 a live pass.
+
+
 
 
 
