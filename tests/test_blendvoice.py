@@ -1014,6 +1014,7 @@ def test_materials_workflow_no_maximize_area_route():
     mat = skills["materials"].body
     assert "Restore" in mat and "Back to Previous" in mat
     assert "Use **Maximize Area**" not in mat
+    assert "(920, 213)" in mat
     for name in ("house", "chapel-props", "prop-modeling"):
         body = skills[name].body
         assert "Maximize-Area route" not in body and "Maximize Area\" → `key return`" not in body

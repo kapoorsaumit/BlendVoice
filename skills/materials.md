@@ -23,10 +23,10 @@ back) and `look`. Do NOT maximize Properties as a way to reach Material.
    icon row just under the Outliner (about grid y 210 on the default layout).
    If the sphere **Material** icon is not visible, put the pointer over the
    row at about (930,210) and `scroll` with `dy:-2` two or three times.
-2. `click` the grey sphere **Material** icon where the screenshot shows it
-   (on the default 1350x681 layout about grid **(894,213)**; it is immediately
-   LEFT of the blue-stars Particles icon; do NOT use image pixel coordinates
-   like 1210,140 — the grid is 0..1000). `look`.
+2. `click` the **Material** sphere icon where the screenshot shows it
+   (default 1350x681 layout: grid about **(920, 213)**; the icon row is around
+   y 200-220 and x 860-980; helper must then show PROPERTIES TAB: MATERIAL.
+   Do NOT use image pixel coordinates like 1210,140 — the grid is 0..1000). `look`.
 3. Objective check: helper shows `PROPERTIES TAB: MATERIAL`. If it shows
    another tab (e.g. RENDER), the click missed: do not click the same spot
    again — find the sphere icon in the screenshot, or scroll once more.
