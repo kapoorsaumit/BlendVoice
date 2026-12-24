@@ -1272,7 +1272,7 @@ class Agent:
             if self.adapter is None or not getattr(self.adapter, "_key", "x"):
                 self._finish(
                     "error",
-                    "No API key. Set DEEPSEEK_API_KEY in your environment (or BLENDVOICE_API_KEY for a custom base URL) and start BlendVoice again.",
+                    "No API key. Set BLENDVOICE_API_KEY (Token Harbor default) in your environment and start BlendVoice again.",
                 )
                 return
             self.history = [{"role": "user", "text": f"USER TASK: {self.task}\n{self._pinned_goal_text()}", "jpeg": None}]

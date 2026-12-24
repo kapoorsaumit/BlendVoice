@@ -683,9 +683,15 @@ def test_tokenharbor_key_autodetected_when_no_base_url(monkeypatch):
     assert cfg2.base_url == "https://tokenharbor.ai"
     assert ad2._key == "thk_live_test2"
     assert ad2.model == "deepseek-v4.1-flash:free"
-    # official DeepSeek keys keep the default host
+    # Token Harbor is the default host even without a thk_ prefix; official
+    # DeepSeek or another gateway needs an explicit BLENDVOICE_BASE_URL.
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
-    assert Config().base_url == "https://api.deepseek.com"
+    assert Config().base_url == "https://tokenharbor.ai"
+    monkeypatch.setenv("BLENDVOICE_BASE_URL", "https://api.deepseek.com")
+    cfg3 = Config()
+    assert cfg3.base_url == "https://api.deepseek.com"
+    ad3 = MA.create_adapter(cfg3)
+    assert ad3._key == "sk-test" and isinstance(ad3, MA.DeepSeekAdapter)
 
 
 def test_config_fallback_model_env(monkeypatch):

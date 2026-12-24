@@ -369,22 +369,27 @@ cd BlendVoice
 python -m pip install -r requirements.txt
 ```
 
-Set your key (your machine, your key):
+**BlendVoice uses Token Harbor by default** (`https://tokenharbor.ai`).
+Set your own key in the environment; it is never stored in the repo:
 
 ```powershell
-# PowerShell — official DeepSeek
-$env:DEEPSEEK_API_KEY = "sk-..."
+$env:BLENDVOICE_API_KEY = "thk_..."     # your Token Harbor key
+python -m blendvoice
 ```
 
-**Or use the Token Harbor gateway** (OpenAI-compatible, same app, its own
-prices and balance):
+The default model name `deepseek-flash` maps to `deepseek-v4.1-flash:free`
+(free allowance). To use paid Token Harbor variants set
+`$env:BLENDVOICE_MODEL = "deepseek-v4.1-flash-1214"` (needs wallet balance), or
+set `$env:BLENDVOICE_FALLBACK_MODEL = "deepseek-v4.1-flash-1214"` to continue
+when the free allowance returns HTTP 429. The daily cap defaults to $1.
+
+For official DeepSeek or another OpenAI-compatible gateway, set the base URL
+explicitly as well:
 
 ```powershell
-$env:BLENDVOICE_ADAPTER   = "generic"
-$env:BLENDVOICE_BASE_URL  = "https://tokenharbor.ai"
-$env:BLENDVOICE_MODEL     = "deepseek-flash"      # auto-mapped to deepseek-v4.1-flash:free (free allowance) on this host
-$env:BLENDVOICE_API_KEY   = "thk_live_..."
-$env:BLENDVOICE_FALLBACK_MODEL = "deepseek-v4.1-flash"   # optional: auto-switch if the free allowance is used up (paid, needs balance)
+$env:DEEPSEEK_API_KEY = "sk-..."
+$env:BLENDVOICE_BASE_URL = "https://api.deepseek.com"
+python -m blendvoice
 ```
 
 When the gateway returns **429** (the weekly free allowance is used up) or

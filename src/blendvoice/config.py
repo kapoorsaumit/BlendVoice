@@ -30,17 +30,13 @@ def _env_flag(name: str) -> bool:
 
 
 def _default_base_url() -> str:
-    """Explicit BLENDVOICE_BASE_URL wins. Without it, a Token Harbor key
-    ("thk_...", only valid on tokenharbor.ai - api.deepseek.com rejects it
-    with HTTP 401) is routed to Token Harbor automatically so a single key
-    variable just works; official sk- keys keep api.deepseek.com."""
+    """BlendVoice uses Token Harbor by default (https://tokenharbor.ai).
+    Explicit BLENDVOICE_BASE_URL always wins (e.g. https://api.deepseek.com
+    for an official DeepSeek key or another OpenAI-compatible gateway)."""
     explicit = os.environ.get("BLENDVOICE_BASE_URL", "").strip()
     if explicit:
         return explicit.rstrip("/")
-    key = (os.environ.get("DEEPSEEK_API_KEY", "") or os.environ.get("BLENDVOICE_API_KEY", "")).strip()
-    if key.startswith("thk_"):
-        return "https://tokenharbor.ai"
-    return "https://api.deepseek.com"
+    return "https://tokenharbor.ai"
 
 
 @dataclass

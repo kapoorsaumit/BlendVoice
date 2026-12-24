@@ -589,7 +589,7 @@ class BlendVoiceUI:
             pass
         if not self.config.api_key() and self.agent.state in TERMINAL:
             self._set_sub("No API key — set BLENDVOICE_API_KEY", AMBER)
-            self.detail_var.set("No API key found. Set DEEPSEEK_API_KEY or BLENDVOICE_API_KEY in the environment and restart BlendVoice.")
+            self.detail_var.set("No API key found. Set BLENDVOICE_API_KEY (Token Harbor default) in the environment and restart BlendVoice.")
             return
         self.agent.submit_text(text)
 
@@ -876,7 +876,7 @@ class BlendVoiceUI:
                         # no extra chat line here (it used to appear twice).
                         if not self.config.api_key() and self.agent.state in TERMINAL:
                             self._set_sub("No API key — set BLENDVOICE_API_KEY", AMBER)
-                            self.detail_var.set("No API key found. Set DEEPSEEK_API_KEY or BLENDVOICE_API_KEY in the environment and restart BlendVoice.")
+                            self.detail_var.set("No API key found. Set BLENDVOICE_API_KEY (Token Harbor default) in the environment and restart BlendVoice.")
                         else:
                             self.agent.submit_text(text)
                     else:
