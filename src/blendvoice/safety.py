@@ -16,6 +16,7 @@ address the filesystem or a shell.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 
 from .actions import Action, flatten_sequence
@@ -25,10 +26,34 @@ from .actions import Action, flatten_sequence
 class GateContext:
     helper: dict | None = None  # helper_status.read_status() payload, if fresh
     blender_running: bool = False
+    helper_stale: bool = False
+    session_created: frozenset[str] = frozenset()
+    axis_constraint: bool = False  # pressing x/y/z after S/G/R is an axis lock, not Delete
 
     @property
     def mode(self) -> str:
         return str((self.helper or {}).get("mode", ""))
+
+    @property
+    def active_name(self) -> str:
+        act = (self.helper or {}).get("active_object")
+        if isinstance(act, dict) and act.get("name"):
+            return str(act["name"])
+        return ""
+
+    @property
+    def selected_object_names(self) -> list[str] | None:
+        """Names of selected objects, or None when the helper cannot tell."""
+        h = self.helper or {}
+        if not h:
+            return None
+        if "selected_objects" in h and isinstance(h.get("selected_objects"), list):
+            return [str(o.get("name")) for o in h["selected_objects"] if isinstance(o, dict) and o.get("name")]
+        objs = h.get("scene_objects")
+        if isinstance(objs, list):
+            if any(isinstance(o, dict) and "selected" in o for o in objs):
+                return [str(o.get("name")) for o in objs if isinstance(o, dict) and o.get("selected")]
+        return None
 
     @property
     def is_dirty(self) -> bool | None:
@@ -129,6 +154,54 @@ def _fmt_combo(keys: list[str]) -> str:
     return "+".join(keys)
 
 
+def _delete_gate(ctx: GateContext, label: str, targets: list[str] | None = None, edit: bool = False) -> Decision:
+    """Ask before deleting anything the agent did not create this session; if
+    the helper is missing/stale the target is unknown and any delete asks."""
+    if ctx.helper is None or ctx.helper_stale:
+        why = "the helper is missing or stale" if ctx.helper is not None else "the helper is unavailable"
+        return Decision(
+            "confirm",
+            f"{label} may delete Blender data, but {why} so BlendVoice cannot tell whether it is something you created this session.",
+            f"{label} may delete an existing object. {why.capitalize()}. Delete anyway?",
+        )
+    created = set(ctx.session_created or ())
+    if edit or ctx.mode == "EDIT_MESH":
+        active = ctx.active_name
+        if active and active in created:
+            return ALLOW
+        who = active or "the active object"
+        return Decision(
+            "confirm",
+            f"{label} in Edit Mode would delete geometry of {who}, which BlendVoice did not create this session.",
+            f"{label} will delete selected geometry of '{who}' (not created this session). Delete anyway?",
+        )
+    if targets is None:
+        targets = ctx.selected_object_names
+    if targets is None:
+        return Decision(
+            "confirm",
+            f"{label}: the helper does not say which object(s) are selected, so BlendVoice cannot tell whether they were created this session.",
+            f"{label} may delete an object BlendVoice did not create this session. Delete anyway?",
+        )
+    if not targets:
+        return ALLOW  # nothing selected: Delete/X does not remove anything
+    foreign = [n for n in targets if n not in created]
+    if not foreign:
+        return ALLOW
+    return Decision(
+        "confirm",
+        f"{label} would delete {', '.join(foreign)} which BlendVoice did not create this session.",
+        f"{label} will delete: {', '.join(foreign)}. This was not created by BlendVoice in this session. Delete anyway?",
+    )
+
+
+def _typed_delete_gate(ctx: GateContext, text: str) -> Decision:
+    # Operator search "Delete"/"Remove"/"Erase" deletes the current selection.
+    if ctx.mode == "EDIT_MESH":
+        return _delete_gate(ctx, "Typed search '" + text.strip() + "'", edit=True)
+    return _delete_gate(ctx, "Typed search '" + text.strip() + "'")
+
+
 def check_hotkey(keys: list[str], ctx: GateContext) -> Decision:
     mains, mods = _combo_parts(keys)
     label = _fmt_combo(keys)
@@ -142,8 +215,12 @@ def check_hotkey(keys: list[str], ctx: GateContext) -> Decision:
         return Decision("block", f"{label} is a system key combination; not allowed.")
     if mains == {"q"} and "control" in mods:
         return Decision("confirm", f"{label} quits Blender.", "Quit Blender? Unsaved changes will be lost.")
+    if mains == {"f4"} and "shift" in mods:
+        return Decision("block", f"{label} opens Blender's Python Console; BlendVoice edits only through the visible UI, never a console.")
     if mains == {"f4"} and "option" in mods:
         return Decision("confirm", f"{label} closes the Blender window.", "Close Blender? Unsaved changes will be lost.")
+    if mains == {"p"} and ("option" in mods or "alt" in mods):
+        return Decision("block", f"{label} runs a script in the Text Editor; BlendVoice never runs text scripts.")
     if mains == {"n"} and "control" in mods and ctx.mode == "EDIT_MESH":
         # In mesh Edit Mode (confirmed by the helper) Ctrl+N is Mesh > Normals >
         # Recalculate Outside; it does not open a file.
@@ -156,6 +233,12 @@ def check_hotkey(keys: list[str], ctx: GateContext) -> Decision:
             "confirm",
             f"{label}: {detail}",
             f"{detail} Open/create another file anyway? (Say no and save first to keep your work.)",
+        )
+    if mains == {"s"} and "control" in mods and "shift" in mods:
+        return Decision(
+            "confirm",
+            f"{label} (Save As) can overwrite an existing .blend file.",
+            "Save As may overwrite an existing .blend file. Continue?",
         )
     if mains == {"s"} and "control" in mods and "shift" not in mods:
         path = ctx.filepath
@@ -171,22 +254,11 @@ def check_hotkey(keys: list[str], ctx: GateContext) -> Decision:
 def check_key(key: str, ctx: GateContext) -> Decision:
     if key in ("cmd", "rightcmd"):
         return Decision("block", "The Windows key can open the Start menu or system dialogs; not allowed.")
-    if key in ("x", "forwarddelete") and ctx.mode == "OBJECT":
-        total = ctx.total_objects
-        selected = ctx.selected_count
-        if total is not None and selected is not None:
-            if selected > 0 and selected >= total:
-                return Decision(
-                    "confirm",
-                    f"Delete key in Object Mode with all {selected} scene object(s) selected could remove everything.",
-                    f"This deletes all {selected} objects in the scene. Delete everything?",
-                )
-        else:
-            return Decision(
-                "confirm",
-                "Delete key in Object Mode, but the helper is unavailable so BlendVoice cannot tell whether everything is selected.",
-                "Delete the selected object(s)? BlendVoice cannot confirm what is selected.",
-            )
+    if key == "x" and ctx.axis_constraint:
+        return ALLOW  # S X 2 / G X / R X: axis constraint, not delete
+    if key in ("x", "forwarddelete"):
+        label = "X" if key == "x" else "Delete"
+        return _delete_gate(ctx, label)
     return ALLOW
 
 
@@ -195,12 +267,29 @@ def check_type(text: str, ctx: GateContext) -> Decision:
     for token in _FORBIDDEN_TYPED:
         if token in low:
             return Decision("block", f"Typed text asks for {token!r}: BlendVoice never uses a terminal, system tools, factory reset or add-on installation.")
+    if re.search(r"\b(python console|interactive console|run script|run script \(text\)|run script in console)\b", low) or low.strip(" .!?") == "console":
+        return Decision("block", "Typed text opens the Python Console or runs a text script; BlendVoice edits only through the visible mouse and keyboard, never scripts or a console.")
+    if re.search(r"\b(delete|remove|erase)\b", low):
+        return _typed_delete_gate(ctx, text)
     for token in _CONFIRM_TYPED:
         if token in low:
             return Decision(
                 "confirm",
                 f"Typed text {token!r} may discard scene data or close Blender.",
                 f"The action types {token!r} into Blender's operator search, which may discard work or quit. Continue?",
+            )
+    # Menu/operator-search commands that create/open/quit files or Save As.
+    for token, why in (
+        ("new", "starts a new file/replaces the scene"),
+        ("open", "opens another file/replaces the scene"),
+        ("quit", "quits Blender"),
+        ("save as", "can overwrite an existing .blend file"),
+    ):
+        if re.search(r"\b" + re.escape(token) + r"\b", low):
+            return Decision(
+                "confirm",
+                f"Typed text {token!r} {why}.",
+                f"The action types {token!r} into Blender's menu/search, which {why}. Continue?",
             )
     return ALLOW
 
@@ -216,7 +305,26 @@ def check_action(action: Action, ctx: GateContext) -> Decision:
     if name == "type":
         return check_type(str(action.args.get("text", "")), ctx)
     if name == "sequence":
+        axis_pending = False
         for sub in flatten_sequence(action):
+            if sub.name == "key":
+                k = str(sub.args.get("key", "")).lower()
+                if k in ("s", "g", "r"):
+                    axis_pending = True
+                    continue
+                if axis_pending and k in ("x", "y", "z"):
+                    axis_pending = False
+                    ctx_axis = GateContext(
+                        helper=ctx.helper, blender_running=ctx.blender_running, helper_stale=ctx.helper_stale,
+                        session_created=ctx.session_created, axis_constraint=True,
+                    )
+                    d = check_action(sub, ctx_axis)
+                    if d.kind != "allow":
+                        return d
+                    continue
+                axis_pending = False
+            else:
+                axis_pending = False
             d = check_action(sub, ctx)
             if d.kind != "allow":
                 return d

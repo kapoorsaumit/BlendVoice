@@ -96,7 +96,12 @@ def _num(value: Any, name: str, low: float, high: float) -> float:
     v = float(value)
     if v != v or v in (float("inf"), float("-inf")):
         raise ValueError(f"{name} must be finite")
-    return max(low, min(high, v))
+    if v < low or v > high:
+        raise ValueError(
+            f"{name}={v:g} is outside the 0..1000 grid; coordinates are NOT image pixels. "
+            "Use grid_x = pixel_x/image_width*1000 and grid_y = pixel_y/image_height*1000 from the screenshot."
+        )
+    return v
 
 
 def _int(value: Any, name: str, low: int, high: int) -> int:

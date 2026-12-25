@@ -18,9 +18,28 @@ from typing import Callable
 from freefall.act.interrupt import UserInputMonitor
 from freefall.safety.killswitch import KillSwitch
 
+from .logs import get_logger
 from .windows import foreground_info
 
 VK_F8 = 0x77
+
+
+def any_input_held() -> bool:
+    """True when any physical mouse button or keyboard key is currently down
+    (GetAsyncKeyState). Used to wait for "2 s idle with nothing held" before
+    auto-resuming after a takeover pause; tests monkeypatch this."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        u = ctypes.windll.user32
+        for vk in list(range(0x01, 0x07)) + list(range(0x08, 0xFE)):
+            if u.GetAsyncKeyState(vk) & 0x8000:
+                return True
+    except Exception:
+        return False
+    return False
 
 
 def _cursor_pos() -> tuple[int, int]:
@@ -68,6 +87,7 @@ class InputWatch:
         self._lock = threading.Lock()
         self.started = False
         self.takeovers = 0
+        self.last_takeover_info: dict = {}
 
     _MOD_FAMILY = {0xA0: 0x10, 0xA1: 0x10, 0xA2: 0x11, 0xA3: 0x11, 0xA4: 0x12, 0xA5: 0x12}
 
@@ -102,6 +122,7 @@ class InputWatch:
 
     def _on_input(self, kind: str, keycode: int | None, at: float) -> None:
         now = time.monotonic()
+        moved = 0
         with self._lock:
             if now < self._suppress_until:
                 return
@@ -128,6 +149,7 @@ class InputWatch:
                 ox, oy = self._move_origin
                 moved = max(abs(cx - ox), abs(cy - oy))
                 if self._move_streak < 3 or moved < 40:
+                    # Tiny hand jitter/touchpad wobble: ignored (still logged at debug).
                     return
             else:
                 self._move_streak = 0
@@ -145,6 +167,22 @@ class InputWatch:
             self._move_streak = 0
             self._move_origin = None
         self.takeovers += 1
+        meta = dict(getattr(self.monitor, "last_event_meta", {}) or {})
+        device = meta.get("device") or ("mouse" if kind.startswith("mouse") or kind == "scroll" else "keyboard")
+        injected = bool(meta.get("injected", False))
+        info = {
+            "device": device,
+            "event": kind,
+            "keycode": keycode,
+            "distance": int(moved) if kind == "mouse_move" else 0,
+            "injected": injected,
+            "injected_by": "other-software" if injected else "real-or-untagged",
+        }
+        self.last_takeover_info = info
+        try:
+            get_logger().info("takeover_trigger %s", info)
+        except Exception:
+            pass
         try:
             self.on_takeover(kind)
         except Exception:
@@ -198,6 +236,25 @@ class PttGuard:
     def active(self) -> bool:
         return self._hook is not None
 
+    def handle_key_event(self, vk: int, is_down: bool, is_up: bool, mods_down: bool,
+                         injected: bool = False, tagged: bool = False) -> bool:
+        """Return True when this talk key event must be swallowed. Injected or
+        OUR_TAG events are ignored (never treated as the user's PTT)."""
+        if injected or tagged:
+            return False
+        if vk in self.main_vks:
+            if is_down:
+                if mods_down or self.pressed:
+                    self.pressed = True
+                    self.swallowed += 1
+                    return True
+            elif is_up:
+                if self.pressed:
+                    self.pressed = False
+                    self.swallowed += 1
+                    return True
+        return False
+
     def start(self) -> bool:
         if not self.enabled or sys.platform != "win32":
             return False
@@ -248,18 +305,21 @@ class PttGuard:
             if nCode == 0:
                 try:
                     kb = ctypes.cast(lParam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                    if kb.vkCode in guard.main_vks:
-                        if wParam in guard._KEYDOWN:
-                            mods_down = all(bool(user32.GetAsyncKeyState(m) & 0x8000) for m in guard.mod_vks)
-                            if mods_down or guard.pressed:
-                                guard.pressed = True
-                                guard.swallowed += 1
-                                return 1
-                        elif wParam in guard._KEYUP:
-                            if guard.pressed:
-                                guard.pressed = False
-                                guard.swallowed += 1
-                                return 1
+                    injected = bool(int(kb.flags) & 0x10)  # LLKHF_INJECTED
+                    tagged = False
+                    try:
+                        from freefall._win32 import OUR_TAG
+
+                        tagged = int(kb.dwExtraInfo or 0) == int(OUR_TAG)
+                    except Exception:
+                        pass
+                    if kb.vkCode in guard.main_vks and wParam in (guard._KEYDOWN | guard._KEYUP):
+                        mods_down = all(bool(user32.GetAsyncKeyState(m) & 0x8000) for m in guard.mod_vks)
+                        if guard.handle_key_event(
+                            int(kb.vkCode), wParam in guard._KEYDOWN, wParam in guard._KEYUP,
+                            mods_down, injected=injected, tagged=tagged,
+                        ):
+                            return 1
                 except Exception:
                     pass
             return user32.CallNextHookEx(None, nCode, wParam, lParam)

@@ -1,24 +1,131 @@
-<div align="center">
+# BlendVoice for Blender 4.5 LTS and 2.79
 
-<img src="assets/hero.svg" alt="Animated demo: saying 'Draw a 3D star' makes BlendVoice press the real keys that build one" width="100%">
+Give BlendVoice a brief such as “Make a scene with a boy standing with his
+mother, a cottage and trees.” A separate Blender window shows scripted construction
+in perspective as each group is built. Drag the middle mouse button to orbit.
+Say “Blender, slow down” or “Blender, speed up” to switch the interval
+between stages from 0.16 to 1.8 seconds and back. Individual operations can
+take longer. Pause and stop take effect between stages. Interrupted windows
+stay open. Keep manual edits for after the save.
 
-# You talk. Blender moves.
+Try “Make a pirate ship”. Alongside the editable scene, ship.glb contains
+a static, single-mesh ship with vertex colors, without ocean or lights.
+The export uses local dimensions and needs a vertex-color material in the
+destination engine. It has no collision shapes, animation or LODs.
 
-**BlendVoice is a voice agent that works Blender 2.79 with the real mouse and keyboard, right in front of you.**
+Live builds check the object groups in memory and save the file.
+Use --no-open to build in the background, render a preview, check contrast
+and reopen the saved file for verification.
 
-![status](https://img.shields.io/badge/status-preview-ff8a1f?style=for-the-badge&labelColor=12151c)
-![blender](https://img.shields.io/badge/target-Blender_2.79-35d6c3?style=for-the-badge&labelColor=12151c)
-![scripts](https://img.shields.io/badge/hidden_scripts-zero-ffc93d?style=for-the-badge&labelColor=12151c)
+**New builds** switches between Automatic, Blender 4.5 and Blender 2.79.
+Automatic uses the portable 4.5 installation when available. Modern builds
+use Cycles on the CPU and local [Poly Haven](https://polyhaven.com) CC0
+assets. Look in credits.json for the materials and models used in each
+modern project. The verified starter pack has 24 texture sets, 5 HDRIs
+and 7 models. Try a pirate ship, a cottage with pines and a lamp, a castle, a windmill
+or a wooded island. A large tree can add hundreds of MB to a saved file.
 
-[Say something](#-say-something) · [Try it now](#-go-on-grab-it) · [How it works](#-how-it-works) · [Install](#-install) · [Roadmap](#-roadmap)
+**Use last scene** selects the latest verified editable file in the local
+SQLite history. **Show output** opens the output folder. After a build,
+try “make the roof blue”, “move the house left 1” or “add a lamp on the
+right”. These commands open the last saved file in a new window and edit
+a copy. Save any manual work first. Movement requires a unique named group.
+Edits inherit the file's original Blender version. Files created before
+group tracking was available are outside this history.
 
-</div>
+## First build
 
-> [!NOTE]
-> BlendVoice is built in public from a fork of **Freefall** (MIT, pinned commit
-> `67d3757`). The animation above shows the intended experience; the real
-> item is a small always-on-top bar you speak into. Everything the agent does in
-> Blender is **visible on screen**: mouse moves, clicks, drags and typed keys.
+On this PC, double-click **start.bat**, click the bar and type your brief.
+Select **Hands-free** to listen for “Blender, build an island map.” Say
+“Blender, add a house and trees” during the build to restart with the
+correction. In-progress corrections and unsupported revisions rebuild from the brief. They
+do not merge hand edits. Say “Blender, stop listening” to turn the mic
+off. **Esc twice** stops the task. Hold **Alt+Space** for push-to-talk.
+
+To skip “Blender”, enable **Allow commands without wake word**. The local
+filter checks the phrasing and uses Qwen for ambiguous new requests.
+Speech can be misclassified. Keep the wake word on in shared rooms. Up to two more phrases are queued during transcription. Use the buttons for confirmations.
+
+**Model key** takes a Token Harbor key for this session only. The default
+planner is DeepSeek Flash on Token Harbor. A build normally needs one
+structured reply. A failed request or invalid reply may use one retry.
+A configured fallback model can incur charges. Failed planning falls back
+to available local presets. The local examples work without an API key.
+
+### Spoken image selection on Windows
+
+1. Say “Blender, search Google Images for Pirates of Caribbean ship model”.
+2. Wait for the images to load. Say “Blender, open the fourth image”.
+3. Watch the builder in a new Blender window with the reference in the Image Editor.
+   Use “Blender, slow down”, “Blender, pause” and “Blender, resume” during the build.
+
+Typed requests and push-to-talk also work without the wake word. The search opens
+Chrome or falls back to Brave. Keep the English Google Images results tab active
+in its window and avoid scrolling while the thumbnail is being read. Selection
+counts fully visible large images in reading order, excluding small icons and
+partially visible rows. Browser zoom, ads and accessibility support can change
+the count. Google receives the search text. The browser window is captured
+locally on selection and only the chosen thumbnail is saved and packed in the
+project. Browser selections stay local even if an earlier file was shared.
+The tool leaves the results page in place and does not simulate a mouse drag.
+Ship references adapt sail and hull colors and mast heights on a three-mast
+template. Other browser images use the supported outdoor layout detector.
+This is approximate modeling from one view.
+
+**Reference image** attaches a PNG, JPEG or WebP until you click **Clear
+reference**. Local builds use SegFormer detection and approximate editable
+placement of houses, trees, mountains, palms and bridges. Explicitly ask
+for a relief for a textured depth surface with no hidden sides. With a key you can explicitly opt to
+share a resized copy for an approximate object layout. The local reference
+copy and depth map are saved in the output folder. Remove the reference
+before switching to a different task.
+
+Open **scene-output** for each build's scene.blend, plan.json,
+verified.json and build.log. Live runs also write steps.txt. Background runs write preview.png. An interrupted folder can contain partial files.
+To save without opening another Blender window, run these commands in PowerShell.
+
+```powershell
+.\start.bat --no-open --text "Build a forest village"
+.\start.bat --no-open --reference "C:\images\coast.jpg" --text "Create a relief"
+```
+
+On a Windows x64 PC with Python 3.10+ on PATH, extract the setup archive and
+run **setup.bat**. It installs Python dependencies under .venv, downloads
+portable Blender, llama.cpp, models and the outdoor pack. Internet access
+is required for setup. Blender 2.79 is optional for the older manual workflow.
+Allow at least 6 GB free plus space for outputs. Alternatively install manually.
+
+```powershell
+python -m pip install -r requirements.txt
+python scripts/install_scene_models.py
+python scripts/install_portable.py
+python scripts/install_outdoors.py
+.\start.bat --check
+```
+
+The compact local [Qwen 1.5B](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF)
+classifies uncertain voice commands and suggests a primary subject when local
+presets cannot parse the brief. It runs in llama.cpp with a closed grammar.
+[SegFormer](https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512)
+estimates outdoor regions. The additional CLIP and depth models total about 183 MB from
+[Xenova CLIP ViT-B/32](https://huggingface.co/Xenova/clip-vit-base-patch32)
+and [Depth Anything V2 Small](https://huggingface.co/onnx-community/depth-anything-v2-small).
+Speech recognition uses faster-whisper base.en, downloaded separately on first use.
+CLIP matches categories and compares text. It does not generate an open-ended plan.
+Local presets cover cottages, woodland, islands and stylized family scenes.
+The fixed Blender script contains reusable geometry and procedural materials.
+The cloud planner can combine those assets and primitive shapes in new layouts.
+The renderer does not run Python returned by a model.
+
+## Editing the active Blender window
+
+For visible mouse and keyboard editing, use a short instruction such as
+“move it up two” with a single object selected. The read-only helper must
+be active for these shortcuts. Start Blender through BlendVoice to load it.
+Use **--manual** for the older screen-driven workflow on build requests.
+Manual mode has no default total step limit. Ten steps without verified progress stop the task. An explicit **--max-turns** stays fixed. Repeated failures, a stale
+scene, the spending cap or a stop command can still halt work.
+The examples and historical measurements below refer to this older workflow.
 
 ## 🎙 Say something
 
@@ -271,7 +378,7 @@ endsolid star
 
 You just moved it by hand. BlendVoice lets you do it by asking.
 
-## 🧠 How it works
+## How manual mode works
 
 ```mermaid
 flowchart LR
@@ -295,13 +402,6 @@ then real `SendInput` mouse/keyboard events. An optional read-only Blender helpe
 (it is never required) reports mode, selection, dimensions and material colours
 as plain text facts for verification.
 
-### The one rule
-
-> If you can't see it happen, it isn't allowed to happen.
-
-No hidden Python and no secret API edits. Every change to your scene comes from a
-click, drag, shortcut or menu you can watch.
-
 ## 🛡 Designed to be trusted
 
 | Promise | How it is kept |
@@ -309,10 +409,10 @@ click, drag, shortcut or menu you can watch.
 | **Your voice stays home** | Speech is transcribed locally (faster-whisper), then the audio is deleted |
 | **It types only in Blender** | The foreground window is verified before every input |
 | **Your work is protected** | Existing files are backed up before the first edit; destructive actions ask first |
-| **No surprise bills** | A daily spending cap (default $1) and a per-request cost line; the DeepSeek key is sent **only** to `api.deepseek.com` |
+| **No surprise bills** | A daily spending cap (default $1) and a per-request cost line; check the configured base URL before setting any environment key |
 | **You always win** | Touch the mouse or keyboard and it yields |
 
-**What does leave your machine:** images of the Blender window go to the vision
+**What leaves your machine in manual cloud mode** includes instructions and images of the Blender window sent to the vision
 model's provider (DeepSeek V4.1 Flash) during the run.
 **What never leaves:** your audio, and anything you type outside Blender (there is
 no path for it — BlendVoice cannot type into other apps).
@@ -360,8 +460,7 @@ will warn you first.
 
 ## 🚀 Install
 
-Requirements: Windows 10/11, Python 3.10+, **Blender 2.79** installed, and a
-DeepSeek API key (optional but needed for live use).
+Windows 10/11, Python 3.10+ and **Blender 2.79** are required. Local commands work without a model key.
 
 ```bash
 git clone https://github.com/kapoorsaumit/BlendVoice.git
@@ -369,22 +468,27 @@ cd BlendVoice
 python -m pip install -r requirements.txt
 ```
 
-Set your key (your machine, your key):
+**BlendVoice uses Token Harbor by default** (`https://tokenharbor.ai`).
+Set your own key in the environment; it is never stored in the repo:
 
 ```powershell
-# PowerShell — official DeepSeek
-$env:DEEPSEEK_API_KEY = "sk-..."
+$env:BLENDVOICE_API_KEY = "thk_..."     # your Token Harbor key
+python -m blendvoice
 ```
 
-**Or use the Token Harbor gateway** (OpenAI-compatible, same app, its own
-prices and balance):
+The default model name `deepseek-flash` maps to `deepseek-v4.1-flash:free`
+(free allowance). To use paid Token Harbor variants set
+`$env:BLENDVOICE_MODEL = "deepseek-v4.1-flash-1214"` (needs wallet balance), or
+set `$env:BLENDVOICE_FALLBACK_MODEL = "deepseek-v4.1-flash-1214"` to continue
+when the free allowance returns HTTP 429. The daily cap defaults to $1.
+
+For official DeepSeek or another OpenAI-compatible gateway, set the base URL
+explicitly as well:
 
 ```powershell
-$env:BLENDVOICE_ADAPTER   = "generic"
-$env:BLENDVOICE_BASE_URL  = "https://tokenharbor.ai"
-$env:BLENDVOICE_MODEL     = "deepseek-flash"      # auto-mapped to deepseek-v4.1-flash:free (free allowance) on this host
-$env:BLENDVOICE_API_KEY   = "thk_live_..."
-$env:BLENDVOICE_FALLBACK_MODEL = "deepseek-v4.1-flash"   # optional: auto-switch if the free allowance is used up (paid, needs balance)
+$env:DEEPSEEK_API_KEY = "sk-..."
+$env:BLENDVOICE_BASE_URL = "https://api.deepseek.com"
+python -m blendvoice
 ```
 
 When the gateway returns **429** (the weekly free allowance is used up) or
@@ -410,7 +514,7 @@ $env:BLENDVOICE_BLENDER_EXE = "C:\path\to\blender-2.79-windows64\blender.exe"
 .\start.ps1
 ```
 
-or double-click `start.bat`. It checks dependencies, prints diagnostics, and
+or double-click `start.bat`. The launcher
 opens a **small always-on-top pill** at the top-centre of the screen: state dot
 + word, today's spend, and a one-line subtitle where BlendVoice types its
 replies out on screen. The pill **glows softly** while listening (red), working
@@ -465,10 +569,9 @@ as BlendVoice's web input bar:
 - `web/src/components/ui/dictation-dune-demo.tsx` — its auto-playing demo
 - `web/src/components/ui/glyph-mound-voice-input.tsx` + `demo.tsx` — previous
   Glyph Mound input bar, kept for reference
-- `web/src/App.tsx` — **Microphone** mode (Web Speech API + getUserMedia level;
-  stopping POSTs the transcript to the local agent bridge at
-  `http://127.0.0.1:8765/task`, started by `start.ps1`; `BLENDVOICE_BRIDGE=0`
-  disables it) and **Demo (auto-play)** mode (built-in sentence, nothing sent).
+- `web/src/App.tsx` — **Microphone** mode (Web Speech API + getUserMedia level)
+  and **Demo (auto-play)** mode (built-in sentence, nothing sent). The local
+  agent bridge is **off by default**.
 
 Note: Microphone mode uses the browser's Web Speech API (Chrome/Edge — the
 vendor may process audio remotely); the Tk overlay (hold Alt+Space) keeps
@@ -478,18 +581,56 @@ speech-to-text fully local.
 cd web && npm install && npm run dev    # http://localhost:5173
 ```
 
-Or one command (starts the headless bridge `python -m blendvoice --bridge` on
-`127.0.0.1:8765`, the Vite dev server, and opens the browser):
+### Enabling the local bridge (opt-in, token-protected)
+
+The bridge is off unless `BLENDVOICE_BRIDGE=1`. Start it headless (or set the
+same variable before the normal UI):
 
 ```powershell
-.\web\start-web.ps1
+$env:BLENDVOICE_BRIDGE = "1"
+$env:BLENDVOICE_BRIDGE_PORT = "8765"
+python -m blendvoice --bridge
 ```
+
+A random per-session token is written to
+`%USERPROFILE%\.blendvoice\bridge-token.txt` (override the path with
+`BLENDVOICE_BRIDGE_TOKEN_FILE`; the token is never printed or logged). Every
+`POST /task` or `POST /text` must send `Content-Type: application/json` and
+the token in `X-BlendVoice-Token: <token>` (or `Authorization: Bearer <token>`).
+Browser requests with an `Origin` are accepted only from localhost origins
+(`http://localhost:*`, `http://127.0.0.1:*`, `https://localhost:*`); requests
+with no `Origin` are accepted only with the token. Example for a test harness:
+
+```powershell
+$tok = (Get-Content "$env:USERPROFILE\.blendvoice\bridge-token.txt").Trim()
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8765/task `
+  -ContentType "application/json" -Headers @{ "X-BlendVoice-Token" = $tok } `
+  -Body '{"text":"Add a cube"}'
+```
+
+`web/start-web.ps1` now launches the bridge only when you set
+`BLENDVOICE_BRIDGE=1` and its browser client must send the token header.
 
 See [`web/README.md`](web/README.md) for the folder layout, props, why
 `components/ui` matters to the shadcn CLI, and fresh-project setup steps.
 
 A run keeps a recording under `~/.blendvoice/runs/`: the screenshot before/after
 every action, the events JSONL and the final verification image.
+
+### Tests
+
+Install the runtime plus test dependencies in a virtual environment:
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m pytest tests/test_blendvoice.py tests/test_scene_builder.py -p no:anyio -q
+```
+
+`requirements.txt` contains only BlendVoice's runtime packages. `requirements-dev.txt`
+adds pytest and the inherited Freefall dependencies (`websockets`, `mcp`,
+`pydantic`, ...) needed if you run the full `pytest tests/` suite; those full-suite
+tests also target the upstream Freefall project, so `tests/test_blendvoice.py` is
+the BlendVoice test file.
 
 ### Logs & self-repair
 

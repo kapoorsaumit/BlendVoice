@@ -193,12 +193,77 @@ def focus_window(hwnd: int, timeout: float = 1.5) -> bool:
 
 
 # ------------------------------------------------------------------ launching
+_BLENDER_VERSION_CACHE: dict[str, tuple[tuple[int, ...] | None, float]] = {}
+
+
+def parse_blender_version(text: str) -> tuple[int, ...] | None:
+    """Parse a Blender version tuple from --version output / helper string."""
+    import re
+
+    m = re.search(r"Blender\s+(\d+)\.(\d+)(?:\.(\d+))?", str(text or ""), re.I)
+    if not m:
+        return None
+    return tuple(int(g) for g in m.groups() if g is not None)
+
+
+def blender_exe_version(exe: str) -> tuple[int, ...] | None:
+    """Run blender.exe --version (headless, no window) and parse the version.
+    Cached by path+mtime; never infers the version from path text."""
+    if not exe:
+        return None
+    try:
+        st = os.stat(exe)
+        stamp = float(st.st_mtime)
+    except Exception:
+        return None
+    cached = _BLENDER_VERSION_CACHE.get(exe)
+    if cached and cached[1] == stamp:
+        return cached[0]
+    version = None
+    try:
+        import subprocess
+
+        kwargs: dict = {"capture_output": True, "text": True, "timeout": 5}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.run([exe, "--version"], **kwargs)
+        version = parse_blender_version((proc.stdout or "") + "\n" + (proc.stderr or ""))
+    except Exception:
+        version = None
+    _BLENDER_VERSION_CACHE[exe] = (version, stamp)
+    return version
+
+
+def version_warning(version: tuple[int, ...] | None, exe: str = "") -> str:
+    """Return a warning when a Blender build is not 2.79, else ''."""
+    if version and tuple(version[:2]) != (2, 79):
+        ver = ".".join(str(v) for v in version)
+        return (
+            f"WARNING: {'Blender at ' + exe + ' is' if exe else 'the open Blender window is'} version {ver}, "
+            "not 2.79. BlendVoice's fixed skills/coordinates target Blender 2.79b."
+        )
+    return ""
+
+
+def blender_window_warning(win: "BlenderWindow | None") -> str:
+    if win is None:
+        return ""
+    try:
+        import psutil
+
+        exe = psutil.Process(int(win.pid)).exe()
+        ver = blender_exe_version(exe)
+        return version_warning(ver, exe)
+    except Exception:
+        return ""
+
+
 def discover_blender() -> str | None:
     """Locate blender.exe without touching user projects or the registry.
 
-    Order: explicit env, PATH, then common install roots (including E:\\blender
-    because this machine keeps portable builds there).
-    """
+    Order: explicit env override, PATH, then common install roots. Candidates
+    are ranked by the version parsed from blender.exe --version, preferring
+    Blender 2.79 (the supported target); path text is never used to rank."""
     for var in ("BLENDVOICE_BLENDER_EXE", "BLENDER_EXE"):
         p = os.environ.get(var)
         if p and Path(p).is_file():
@@ -216,12 +281,22 @@ def discover_blender() -> str | None:
     ]
     hits: list[str] = []
     for pat in patterns:
-        hits.extend(glob.glob(pat))
+        for h in glob.glob(pat):
+            if h not in hits:
+                hits.append(h)
     if not hits:
         return None
-    # Newest version first (2.79 < 2.80 < 5.2 lexicographically after sort).
-    hits.sort(reverse=True)
-    return hits[0]
+    ranked: list[tuple[tuple[int, ...] | None, str]] = [(blender_exe_version(h), h) for h in hits]
+
+    def sort_key(item: tuple[tuple[int, ...] | None, str]):
+        ver, path = item
+        if ver is None:
+            return (0, (0,), path)
+        # Prefer exactly 2.79; otherwise the newest parsed version wins.
+        return (2 if tuple(ver[:2]) == (2, 79) else 1, ver, path)
+
+    ranked.sort(key=sort_key, reverse=True)
+    return ranked[0][1]
 
 
 def launch_blender(
@@ -276,9 +351,9 @@ def _printwindow_image(hwnd: int, width: int, height: int, flag: int = 2):
             "RGB", (info["bmWidth"], info["bmHeight"]), bits, "raw", "BGRX", 0, 1
         ).copy()
     finally:
-        win32gui.DeleteObject(bitmap.GetHandle())
         save_dc.DeleteDC()
-        mfc_dc.DeleteDC()
+        win32gui.DeleteObject(bitmap.GetHandle())
+        # GetWindowDC is borrowed. Only the compatible DC uses DeleteDC.
         win32gui.ReleaseDC(hwnd, hwnd_dc)
 
 
@@ -348,3 +423,81 @@ def image_to_jpeg(img, max_edge: int = 1280, quality: int = 78) -> tuple[bytes, 
     buf = io.BytesIO()
     small.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=False)
     return buf.getvalue(), small.size, source
+
+# ---------------------------------------------------------------- overlay input safety
+WS_EX_TRANSPARENT = 0x00000020
+WS_EX_LAYERED = 0x00080000
+WS_EX_NOACTIVATE = 0x08000000
+GA_ROOT = 2
+
+
+def set_window_click_through(hwnd: int, enabled: bool) -> bool:
+    """Make one of BlendVoice's own windows ignore mouse hit-testing and never
+    activate while the agent is driving Blender; restore normal clicks when
+    paused/finished. Keeps WS_EX_LAYERED (needed by Tk's -transparentcolor)."""
+    if sys.platform != "win32" or not hwnd:
+        return False
+    try:
+        ex = int(win32gui.GetWindowLong(hwnd, win32con.GWL_EXSTYLE))
+        if enabled:
+            ex |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED
+        else:
+            ex &= ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+        win32gui.SetWindowLong(hwnd, win32con.GWL_EXSTYLE, ex)
+        return True
+    except Exception:
+        return False
+
+
+def click_through_exstyle(ex: int, enabled: bool) -> int:
+    """Pure bit calculation used by set_window_click_through (unit tests)."""
+    ex = int(ex)
+    if enabled:
+        return ex | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_LAYERED
+    return ex & ~(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE)
+
+
+def tk_window_handle(widget) -> int:
+    """Real top-level Win32 HWND behind a Tk toplevel (or 0 on failure)."""
+    if sys.platform != "win32" or widget is None:
+        return 0
+    try:
+        hwnd = int(widget.winfo_id())
+        parent = int(ctypes.windll.user32.GetParent(hwnd) or 0)
+        return parent or hwnd
+    except Exception:
+        return 0
+
+
+def window_at_point(x: float, y: float) -> tuple[int, int, str, str] | None:
+    """(root hwnd, pid, process name, title) of the top-most window at physical
+    screen point (x, y). Click-through windows are skipped by WindowFromPoint."""
+    if sys.platform != "win32":
+        return None
+    try:
+        pt = wintypes.POINT(int(round(float(x))), int(round(float(y))))
+        hwnd = int(win32gui.WindowFromPoint((pt.x, pt.y)) or 0)
+        if not hwnd:
+            return None
+        root = int(ctypes.windll.user32.GetAncestor(hwnd, GA_ROOT) or hwnd)
+        title = str(win32gui.GetWindowText(hwnd) or "")
+        try:
+            _, pid = win32process.GetWindowThreadProcessId(root)
+        except Exception:
+            pid = 0
+        return root, int(pid), process_name(int(pid)), title
+    except Exception:
+        return None
+
+
+def window_point_is_blender(point_info: tuple[int, int, str, str] | None, blender_pid: int, blender_hwnd: int) -> bool:
+    if not point_info:
+        return True  # unknown (API unavailable): foreground lock still applies
+    root, pid, name, _title = point_info
+    try:
+        broot = int(ctypes.windll.user32.GetAncestor(int(blender_hwnd), GA_ROOT) or int(blender_hwnd))
+    except Exception:
+        broot = int(blender_hwnd or 0)
+    if blender_hwnd and root == broot:
+        return True
+    return bool(blender_pid and int(pid) == int(blender_pid) and "blender" in str(name).lower())

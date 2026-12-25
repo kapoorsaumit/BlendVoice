@@ -7,9 +7,10 @@ when: extrude, inset, bevel, thickness, solidify, 3d shape, raised, depth, round
 # Extrude, inset, bevel (Blender 2.79, Edit Mode)
 
 Work on the selected mesh in Edit Mode (`key tab`). Select the faces/edges to
-change (`key 3` for faces, `right_click` them in the viewport, or select everything with operator
-search "Deselect All" then `key a`; pressing `a` alone when everything is already
-selected deselects all, and Alt+A in 2.79 is Play Animation, never deselect).
+change (`key 3` for faces, `right_click` them in the viewport, or select
+everything by the helper `EDIT SELECTION` count rule: NONE selected -> `key a`
+once; SOME selected -> `key a` twice; ALL selected -> already done. Alt+A in
+2.79 is Play Animation, never deselect).
 
 ## Extrude (adds depth)
 - For a filled region (after `key f`, or any face): `key e`, then the distance,
@@ -26,9 +27,9 @@ selected deselects all, and Alt+A in 2.79 is Play Animation, never deselect).
   uncertain.
 - Zero-scale collapse (for pyramid/tapered shapes): extrude up first
   (`e`, `1`, `.`, `5`, `return`), then `s`, `0`, `return`. Follow with operator search "Remove Doubles" to weld
-  the coincident top vertices, then select all with operator search "Select
-  None" followed by `a`, then operator search "Recalculate Outside" (or Ctrl+N
-  in Edit Mode).
+  the coincident top vertices, then select all by the helper count rule (SOME
+  selected -> `key a` twice), then operator search "Recalculate Outside" (or
+  Ctrl+N in Edit Mode).
 
 ## Inset (border around a face)
 - Select face(s), `key i`, type the inset thickness, `return`. A second
@@ -37,8 +38,9 @@ selected deselects all, and Alt+A in 2.79 is Play Animation, never deselect).
   (chimney, plinth).
 
 ## Bevel (rounded edges)
-- `hotkey ["control", "b"]` starts Bevel on the selected edges (select all
-  edges with `key 2`, then operator search "Deselect All", `key a` first). Move the mouse or type a width, then
+- `hotkey ["control", "b"]` starts Bevel on the selected edges (switch to
+  `key 2`, then make sure edges are selected by the helper `EDIT SELECTION`
+  rule: NONE -> `a` once; SOME -> `a` twice). Move the mouse or type a width, then
   `return`. Scroll (or type digits) to choose segments before confirming.
 - If the typed width does nothing, cancel with `escape` and use the Bevel
   modifier instead: Object Mode → Properties → Modifiers (wrench) → Add

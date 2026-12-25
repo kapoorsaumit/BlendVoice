@@ -79,15 +79,14 @@ in the restored (narrow) layout:
 
 - Positions like New (934,412), Diffuse (900,772), Hex (896,620), hex field
   (881,674) and the confirm spot (897,846) are for the NORMAL narrow layout
-  only. If the screenshot or the helper's LAYOUT WARNING shows a maximized or
-  different layout, restore it (operator search "Maximize Area" over the big
-  editor, or "Back to Previous") or locate the controls in the screenshot.
+  only. If the screenshot or helper `LAYOUT WARNING`/`MAXIMIZED AREA` shows a
+  maximized/different layout, restore it FIRST (click "Back to Previous" top-left)
+  and `look`; never maximize Properties.
 - Turn A: `click` **New** (934,412) → `wait_until_changed` → `click` **Diffuse**
   bar (900,772) → `wait` → `click` **Hex** tab (896,620) → `wait` → `look`.
-  (If the Properties tab is not on Material yet, first do the Maximize-Area
-  route from `materials.md`: pointer over Properties 930,500 → `space` →
-  "Maximize Area" → `return` → click sphere tab (162,54) → `space` →
-  "Maximize Area" → `return`.)
+  (If the Properties tab is not on Material yet, use the short normal-layout
+  `materials.md` flow: scroll the narrow tab row, click the sphere icon where the
+  screenshot shows it, check helper `PROPERTIES TAB: MATERIAL`.)
 - Turn B: `click` hex field (881,674) → `ctrl+a` → `type` the 6 hex digits →
   `return` → `click` the Properties label (897,846) → `look`.
 - Parts that share a colour still need their own New + hex (each new object has

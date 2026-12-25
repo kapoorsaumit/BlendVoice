@@ -22,22 +22,22 @@ Selection rule in 2.79
 `tab` into Edit Mode ALREADY selects every vertex of the primitive. **Do not
 press `a` after `tab`**: in Blender 2.79 `a` is a toggle — if everything is
 selected, `a` DESELECTS everything and the transforms do nothing. Only when a
-step below says "select all": `key space` → type "Deselect All" → `key return`,
-then `key a`. NEVER use Alt+A in 2.79: Alt+A is Play Animation and starts
+step below says "select all": read the helper `EDIT SELECTION: verts S/T
+selected` line and use the `a` toggle rule — NONE selected: `key a` once;
+SOME selected: `key a` twice (first deselects, second selects all); ALL
+selected: nothing. NEVER use Alt+A in 2.79: Alt+A is Play Animation and starts
 timeline playback; if playback starts, press `escape` to stop it.
 
-## READ FIRST: colours — get to the Material tab the robust way (verified in real 2.79)
-1. Move the pointer over the Properties editor (≈ 930,500) → `key space` → type
-   "Maximize Area" → `key return` → `look`. Properties now fills the window.
-2. `click` the sphere **Material** tab at ≈ (162,54) → `look`; the helper shows
-   `PROPERTIES TAB: MATERIAL`.
-3. Restore the layout IMMEDIATELY: pointer over the Properties area → `key space` → type
-   "Maximize Area" → `key return` → `look` (the five editors are back, no
-   LAYOUT WARNING, and the Material context stays open). Read the screenshot: a
-   "Back to Previous" button at top-left means the layout is still maximized -
-   do not continue with the narrow-panel numbers until it is gone (or find the
-   controls in the screenshot instead).
-4. In the restored narrow panel: only if the object is NEW (helper
+## READ FIRST: colours — Material tab in the normal layout (no maximize)
+1. If helper shows `MAXIMIZED AREA`/`LAYOUT WARNING`, restore the normal five-editor
+   layout FIRST (click "Back to Previous" top-left) and `look`. NEVER maximize
+   Properties to reach Material.
+2. In the narrow Properties editor scroll the tab row at ≈ (930,207) with dy −2 a
+   few times until the sphere Material icon is visible, `click` it where the
+   screenshot shows it, and `look` for helper `PROPERTIES TAB: MATERIAL`. If two
+   clicks on the same spot change nothing, read the helper's open tab and find the
+   sphere icon in the screenshot (see `materials.md`).
+3. In the restored narrow panel: only if the object is NEW (helper
    `materials=[]`): `click` **New** (≈ 934,412), `wait_until_changed`. The
    startup Cube already has a material — do NOT click New there (that position
    is then the unlink X).
@@ -74,8 +74,8 @@ Pointer over the viewport: `space` → type "Add Circle" → `return` → `look`
 back over the viewport (do not click the model). `tab` → sequences
 `r z 4 5 return`, `s x 3 . 8 return`, `s y 3 return`, `g z 2 . 6 return`,
 `e z 1 . 7 return`, `s 0 return` → `space`, type "Remove Doubles", `return` →
-select all (`space`, type "Deselect All", `return`, then `a`) → `space`, type
-"Recalculate Outside", `return` → `tab` → `look`.
+select all (check helper `EDIT SELECTION`; SOME selected -> `key a` twice) →
+`space`, type "Recalculate Outside", `return` → `tab` → `look`.
 This gives a pyramid roof overhanging 0.3 on every side, apex at z=4.3.
 Always type the axis on this extrude: verified in real 2.79, `e 1 . 7 return`
 on the unfilled circle ring moved the ring sideways along X (+1.7 in X, zero

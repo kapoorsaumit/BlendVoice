@@ -121,10 +121,12 @@ def run_hook(monitor) -> None:
     def keyboard_proc(n_code, wparam, lparam):
         if n_code >= 0:
             try:
-                parsed = key_event(int(wparam), KBDLLHOOKSTRUCT.from_address(int(lparam)))
+                info = KBDLLHOOKSTRUCT.from_address(int(lparam))
+                parsed = key_event(int(wparam), info)
                 if parsed:
                     kind, keycode, tagged = parsed
-                    monitor.handle(kind, keycode, tagged)
+                    injected = bool(int(info.flags) & 0x10)  # LLKHF_INJECTED
+                    monitor.handle(kind, keycode, tagged, injected=injected, extra={"device": "keyboard"})
             except Exception:
                 pass
         return user32.CallNextHookEx(None, n_code, wparam, lparam)
@@ -132,10 +134,12 @@ def run_hook(monitor) -> None:
     def mouse_proc(n_code, wparam, lparam):
         if n_code >= 0:
             try:
-                parsed = mouse_event(int(wparam), MSLLHOOKSTRUCT.from_address(int(lparam)))
+                info = MSLLHOOKSTRUCT.from_address(int(lparam))
+                parsed = mouse_event(int(wparam), info)
                 if parsed:
                     kind, tagged = parsed
-                    monitor.handle(kind, None, tagged)
+                    injected = bool(int(info.flags) & 0x01)  # LLMHF_INJECTED
+                    monitor.handle(kind, None, tagged, injected=injected, extra={"device": "mouse", "x": int(info.pt.x), "y": int(info.pt.y)})
             except Exception:
                 pass
         return user32.CallNextHookEx(None, n_code, wparam, lparam)

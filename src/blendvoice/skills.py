@@ -104,9 +104,18 @@ def select_skills(
     skills = skills if skills is not None else load_skills()
     task = (task_text or "").lower()
     recent = (recent_text or "").lower()
+    task_scores = {id(s): score_skill(s, task) for s in skills}
+    ctx_scores = {id(s): score_skill(s, recent) for s in skills}
+    has_task_hits = any(task_scores.values())
     scored: list[tuple[int, Skill]] = []
     for s in skills:
-        sc = 2 * score_skill(s, task) + score_skill(s, recent)
+        if has_task_hits:
+            # Current request dominates; session context only breaks ties or
+            # fills the remaining slot (it must not lock in previous skills).
+            sc = 10 * task_scores[id(s)] + ctx_scores[id(s)]
+        else:
+            # Relative/follow-up request ("a bit less"): use session context.
+            sc = ctx_scores[id(s)]
         if sc > 0:
             scored.append((sc, s))
     def name_hit(sk: Skill) -> bool:

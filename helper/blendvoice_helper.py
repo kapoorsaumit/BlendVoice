@@ -106,6 +106,23 @@ def _object_info(obj):
     return d
 
 
+def _edit_selection(active, mode):
+    """Live read-only Edit Mode mesh selection counts via bmesh (no edits)."""
+    if active is None or getattr(active, "type", "") != "MESH" or str(mode) != "EDIT_MESH":
+        return None
+    try:
+        import bmesh
+
+        bm = bmesh.from_edit_mesh(active.data)
+        return {
+            "verts": {"selected": sum(1 for v in bm.verts if v.select), "total": len(bm.verts)},
+            "edges": {"selected": sum(1 for e in bm.edges if e.select), "total": len(bm.edges)},
+            "faces": {"selected": sum(1 for f in bm.faces if f.select), "total": len(bm.faces)},
+        }
+    except Exception:
+        return None
+
+
 def _active_operators():
     wm = _safe(lambda: bpy.context.window_manager, None)
     ops = _safe(lambda: wm.operators, None)
@@ -162,12 +179,23 @@ def build_status():
                     break
     ops = _active_operators()
     props_context = ""  # which tab is open in the Properties editor (RENDER, MODIFIER, MATERIAL, ...)
+    non_info = []
     for area in _safe(lambda: screen.areas, []) or []:
         if area.type == "PROPERTIES":
             for space in _safe(lambda: area.spaces, []) or []:
                 if space.type == "PROPERTIES":
                     props_context = str(_safe(lambda: space.context, ""))
                     break
+        if area.type != "INFO":
+            non_info.append(area)
+    maximized_area = ""
+    if window is not None and len(non_info) == 1:
+        a = non_info[0]
+        try:
+            if int(a.width) >= 0.85 * max(1, int(window.width)) and int(a.height) >= 0.70 * max(1, int(window.height)):
+                maximized_area = str(a.type)
+        except Exception:
+            pass
     payload = {
         "schema": 1,
         "source": "blendvoice_helper",
@@ -175,11 +203,13 @@ def build_status():
         "timestamp": round(time.time(), 3),
         "blender_version": _safe(lambda: bpy.app.version_string, ""),
         "properties_context": props_context,
+        "maximized_area": maximized_area,
         "window_size": [int(_safe(lambda: window.width, 0)), int(_safe(lambda: window.height, 0))],
         "ui_scale_dpi": int(_safe(lambda: prefs.system.dpi, 0)),
         "filepath": _safe(lambda: bpy.data.filepath, ""),
         "is_dirty": bool(_safe(lambda: bpy.data.is_dirty, False)),
         "mode": _safe(lambda: ctx.mode, ""),
+        "edit_selection": _edit_selection(active, _safe(lambda: ctx.mode, "")),
         "active_object": _object_info(active),
         "selected_count": len(selected),
         "selected_objects": [_object_info(o) for o in selected[:24]],
@@ -224,16 +254,24 @@ def _scene_objects(limit):
     for obj in _safe(lambda: bpy.context.scene.objects, []) or []:
         if len(out) >= limit:
             break
-        out.append(
-            {
-                "name": obj.name,
-                "type": obj.type,
-                "selected": bool(_safe(lambda: obj.select, False)),
-                "location": [round(v, 3) for v in _safe(lambda: obj.location, [])],
-                "dimensions": [round(v, 3) for v in _safe(lambda: obj.dimensions, [])],
-                "material_info": _material_info(obj),
-            }
-        )
+        entry = {
+            "name": obj.name,
+            "type": obj.type,
+            "selected": bool(_safe(lambda: obj.select, False)),
+            "location": [round(v, 3) for v in _safe(lambda: obj.location, [])],
+            "dimensions": [round(v, 3) for v in _safe(lambda: obj.dimensions, [])],
+            "material_info": _material_info(obj),
+            "modifiers": [m.type for m in _safe(lambda: obj.modifiers, [])],
+        }
+        if obj.type == "MESH":
+            mesh = _safe(lambda: obj.data, None)
+            if mesh is not None:
+                entry["mesh"] = {
+                    "verts": len(_safe(lambda: mesh.vertices, [])),
+                    "edges": len(_safe(lambda: mesh.edges, [])),
+                    "polys": len(_safe(lambda: mesh.polygons, [])),
+                }
+        out.append(entry)
     return out
 
 
@@ -281,6 +319,43 @@ class BLENDVOICE_OT_watch(bpy.types.Operator):
             pass
 
 
+def _start_watch():
+    """Start (or restart after a file load) the read-only modal reporter."""
+    try:
+        if not hasattr(bpy.types, "BLENDVOICE_OT_watch"):
+            register()
+    except Exception:
+        try:
+            register()
+        except Exception:
+            pass
+    try:
+        bpy.ops.blendvoice.watch("INVOKE_DEFAULT")
+    except Exception as exc:  # background mode has no window; reported only on launch console
+        print("BlendVoice helper could not start:", exc)
+
+
+@bpy.app.handlers.persistent
+def _on_load_post(*args):
+    """Blender 2.79 stops modal operators when another file is opened; a
+    persistent load_post handler restarts the read-only reporter and writes a
+    fresh status for the newly loaded file (never edits the file)."""
+    try:
+        write_status(force=True)
+    except Exception:
+        pass
+    _start_watch()
+
+
+def _install_load_handler():
+    try:
+        if _on_load_post not in bpy.app.handlers.load_post:
+            bpy.app.handlers.load_post.append(_on_load_post)
+        return True
+    except Exception:
+        return False
+
+
 def register():
     bpy.utils.register_class(BLENDVOICE_OT_watch)
 
@@ -291,7 +366,5 @@ def unregister():
 
 if __name__ == "__main__":
     register()
-    try:
-        bpy.ops.blendvoice.watch("INVOKE_DEFAULT")
-    except Exception as exc:  # reported to the launching console only
-        print("BlendVoice helper could not start:", exc)
+    _install_load_handler()
+    _start_watch()

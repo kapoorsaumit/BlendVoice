@@ -12,9 +12,11 @@ Use **Top view** while laying out (`key numpad7` with the pointer over the viewp
 IMPORTANT selection rule in 2.79: `tab` into Edit Mode ALREADY selects every
 vertex of the new primitive, so never press `a` right after `tab` (`a` is a
 toggle and would deselect everything, making the next transforms do nothing).
-Only when a step below says "select all": `key space` → type "Deselect All" →
-`key return`, then `key a`. NEVER use Alt+A in Blender 2.79: Alt+A is Play
-Animation and starts timeline playback; if playback starts, press `escape`.
+Only when a step below says "select all": read the helper `EDIT SELECTION:
+verts S/T selected` line and use the `a` toggle rule — NONE selected: `key a`
+once; SOME selected: `key a` twice; ALL selected: nothing. NEVER use Alt+A in
+Blender 2.79: Alt+A is Play Animation and starts timeline playback; if playback
+starts, press `escape`.
 
 ## A. Island map from shapes (planned recipe; parts tested in real Blender 2.79)
 1. **Water**: search "Add Plane" → `s x 7 return`, `s y 5 return` → material

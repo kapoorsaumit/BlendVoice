@@ -11,7 +11,12 @@ import sys
 import threading
 import time
 
-from .windows import find_blender_window, is_blender_foreground
+from .windows import (
+    find_blender_window,
+    is_blender_foreground,
+    window_at_point,
+    window_point_is_blender,
+)
 
 if sys.platform == "win32":
     from freefall.act.events import OSEvent
@@ -107,15 +112,21 @@ class InputController:
     """Mouse/keyboard primitives. Every public method checks the foreground
     lock before posting each OS event and checks the abort flag between events."""
 
-    def __init__(self, abort_event: threading.Event | None = None, backend=None):
+    def __init__(self, abort_event: threading.Event | None = None, backend=None, window_at_fn=None, modifier_probe=None):
         self.abort_event = abort_event or threading.Event()
+        self.modifier_probe = modifier_probe  # tests inject; production reads GetAsyncKeyState
         self.backend = backend if backend is not None else WindowsBackend()
+        # Production uses the real WindowFromPoint check; tests inject a fake.
+        if window_at_fn is None and sys.platform == "win32" and backend is None:
+            window_at_fn = window_at_point
+        self._window_at = window_at_fn
         self._lock = threading.RLock()
         self.held_keys: list[str] = []
         self.held_button: str | None = None
         self.hwnd: int | None = None
         self.last_foreground: str = ""
         self.seq = 0
+        self.user_hold: threading.Event | None = None  # set while the user types in BlendVoice
 
     # ------------------------------------------------------------ gate helpers
     def _window(self):
@@ -125,7 +136,51 @@ class InputController:
         self.hwnd = info.hwnd
         return info
 
+    _MOD_GROUPS = {
+        "option": ("option", "rightoption", "alt"),
+        "control": ("control", "rightcontrol"),
+        "shift": ("shift", "rightshift"),
+        "cmd": ("cmd", "rightcmd"),
+    }
+    _MOD_VKS = {
+        "option": (0x12, 0xA4, 0xA5),
+        "control": (0x11, 0xA2, 0xA3),
+        "shift": (0x10, 0xA0, 0xA1),
+        "cmd": (0x5B, 0x5C),
+    }
+
+    def _physical_modifiers(self) -> list[str]:
+        if self.modifier_probe is not None:
+            try:
+                return list(self.modifier_probe() or [])
+            except Exception:
+                return []
+        if sys.platform != "win32":
+            return []
+        try:
+            import ctypes
+
+            u = ctypes.windll.user32
+            down = []
+            for name, vks in self._MOD_VKS.items():
+                if any(u.GetAsyncKeyState(vk) & 0x8000 for vk in vks):
+                    down.append(name)
+            return down
+        except Exception:
+            return []
+
+    def _we_hold_mod(self, mod: str) -> bool:
+        group = set(self._MOD_GROUPS.get(mod, (mod,)))
+        return any(k in group for k in self.held_keys)
+
+    def _check_physical_modifiers(self) -> None:
+        for mod in self._physical_modifiers():
+            if not self._we_hold_mod(mod):
+                raise InputBlocked(f"physical modifier {mod} is held down; injected key refused")
+
     def _check(self) -> None:
+        if self.user_hold is not None and self.user_hold.is_set():
+            raise InputBlocked("input held: user is typing in BlendVoice")
         if self.abort_event.is_set():
             raise StopRequested("stop requested")
         info = self._window()
@@ -136,8 +191,34 @@ class InputController:
             self.last_foreground = fg_name or "another app"
             raise FocusLost(f"Blender is not the foreground window (foreground: {self.last_foreground})", self.last_foreground)
 
+    def _check_point(self, x, y) -> None:
+        """Before each pointer event, the top-most (non-click-through) window at
+        that screen point must belong to Blender; otherwise a click/move would
+        land on another app or on BlendVoice's own overlay."""
+        if self._window_at is None:
+            return
+        info = self._window()
+        try:
+            point = self._window_at(x, y)
+        except Exception:
+            point = None
+        if not window_point_is_blender(point, getattr(info, "pid", 0), getattr(info, "hwnd", self.hwnd or 0)):
+            name = point[2] if point and len(point) > 2 and point[2] else "another window"
+            raise FocusLost(
+                f"the window at ({int(round(float(x)))},{int(round(float(y)))}) is {name}, not Blender; pointer input not sent",
+                name,
+            )
+
     def _post(self, event) -> None:
         self._check()
+        kind = str(getattr(event, "kind", ""))
+        if kind == "key_down":
+            self._check_physical_modifiers()
+        if kind.startswith("mouse"):
+            ex = getattr(event, "x", None)
+            ey = getattr(event, "y", None)
+            if ex is not None and ey is not None:
+                self._check_point(ex, ey)
         self.backend.post(event)
         self.seq += 1
 
@@ -155,11 +236,14 @@ class InputController:
         with self._lock:
             if k in self.held_keys:
                 return
+            posted = False
             try:
                 self._post(OSEvent("key_down", key=k))
+                posted = True
                 self.held_keys.append(k)
             except Exception:
-                self._release_untracked([k], None)
+                if posted:
+                    self._release_untracked([k], None)
                 raise
 
     def key_up(self, key: str, untracked: bool = False) -> None:
@@ -189,6 +273,8 @@ class InputController:
                 self.backend.post(OSEvent("mouse_up", button=b))
             except Exception:
                 pass
+            if self.held_button == b:
+                self.held_button = None
         for k in reversed(keys):
             try:
                 self.backend.post(OSEvent("key_up", key=k))
@@ -197,6 +283,16 @@ class InputController:
         for k in keys:
             if k in self.held_keys:
                 self.held_keys.remove(k)
+
+    def _release_emergency(self) -> None:
+        """Immediately release every key/button this controller still holds
+        (used on FocusLost, Stop and any exception mid-gesture)."""
+        keys = list(self.held_keys)
+        button = self.held_button
+        self.held_keys.clear()
+        self.held_button = None
+        if keys or button:
+            self._release_untracked(keys, button)
 
     def release_all(self, cancel_operation: bool = True) -> None:
         """Release every held key and mouse button, then cancel an unfinished
@@ -222,29 +318,42 @@ class InputController:
             self.key_down(key)
             try:
                 self._sleep(hold_ms / 1000.0)
-            finally:
-                if key in self.held_keys:
-                    self.key_up(key)
+            except BaseException:
+                self._release_emergency()
+                raise
+            try:
+                self.key_up(key)
+            except BaseException:
+                self._release_emergency()
+                raise
 
     def hotkey(self, keys: list[str], hold_ms: float = 40) -> None:
         mods, mains = key_combo(keys)
         with self._lock:
             pressed: list[str] = []
             try:
-                for m in mods:
-                    if m not in self.held_keys:
-                        self.key_down(m)
-                        pressed.append(m)
-                    self._sleep(0.025)
-                # If the caller already holds modifiers, keep them; otherwise the
-                # pressed list holds them and is released after the main keys.
-                if not mains:
-                    self._sleep(hold_ms / 1000.0)
-                for k in mains:
-                    self.key_down(k)
-                    self._sleep(hold_ms / 1000.0)
-                    self.key_up(k)
-                    self._sleep(0.015)
+                try:
+                    for m in mods:
+                        if m not in self.held_keys:
+                            self.key_down(m)
+                            pressed.append(m)
+                        self._sleep(0.025)
+                    # If the caller already holds modifiers, keep them; otherwise the
+                    # pressed list holds them and is released after the main keys.
+                    if not mains:
+                        self._sleep(hold_ms / 1000.0)
+                    for k in mains:
+                        self.key_down(k)
+                        try:
+                            self._sleep(hold_ms / 1000.0)
+                            self.key_up(k)
+                        except BaseException:
+                            self._release_emergency()
+                            raise
+                        self._sleep(0.015)
+                except BaseException:
+                    self._release_emergency()
+                    raise
             finally:
                 for m in reversed(pressed):
                     if m in self.held_keys:
@@ -381,6 +490,11 @@ class InputController:
                     self._sleep(0.012)
                     self.key_up(name)
                     self._sleep(0.012)
+            except BaseException:
+                # FocusLost/Stop/any error mid-typing: release Shift + any held key now.
+                self._release_emergency()
+                shift_held_by_us = False
+                raise
             finally:
                 if shift_held_by_us and "shift" in self.held_keys:
                     try:
@@ -457,10 +571,25 @@ class InputController:
                 held = self._hold_mods(modifiers)
                 for n in range(max(1, int(count))):
                     self._post(OSEvent("mouse_down", x, y, button=button))
-                    self._sleep(delay_ms / 1000.0)
-                    self._post(OSEvent("mouse_up", x, y, button=button))
+                    self.held_button = button
+                    try:
+                        self._sleep(delay_ms / 1000.0)
+                        self._post(OSEvent("mouse_up", x, y, button=button))
+                        self.held_button = None
+                    except BaseException:
+                        # Never leave the physical button stuck down.
+                        if self.held_button == button:
+                            self.held_button = None
+                            try:
+                                self.backend.post(OSEvent("mouse_up", button=button))
+                            except Exception:
+                                pass
+                        raise
                     if n + 1 < count:
                         self._sleep(0.06)
+            except BaseException:
+                self._release_emergency()
+                raise
             finally:
                 self._release_mods(held)
 
@@ -502,6 +631,9 @@ class InputController:
                             self.backend.post(OSEvent("mouse_up", button=button))
                         except Exception:
                             pass
+            except BaseException:
+                self._release_emergency()
+                raise
             finally:
                 self._release_mods(held)
 
