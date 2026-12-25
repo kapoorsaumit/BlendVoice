@@ -11,3 +11,6 @@ pywin32>=306 ; sys_platform == "win32"
 sounddevice>=0.4.6
 faster-whisper>=1.0.0
 ctranslate2>=4.0 ; python_version < "3.13"
+# Local scene classification and monocular depth
+onnxruntime>=1.18,<2
+tokenizers>=0.19,<1

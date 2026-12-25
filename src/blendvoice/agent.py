@@ -7,7 +7,7 @@ One worker thread runs an asyncio loop that alternately
   4. executes it with real mouse/keyboard input (foreground-locked),
 and repeats until done/ask/stop, a limit is hit, or the user takes over.
 
-Limits: 40 model turns by default, at most 3 screenshots in context, text
+Limits: optional explicit turn cap, progress watchdog, at most 3 screenshots in context, text
 history trimmed by budget. The same failing attempt twice -> a "change your
 method" warning; three times -> the run stops and reports.
 """
@@ -35,6 +35,7 @@ from .coords import FrameGeometry, norm_to_screen
 from .helper_status import areas_normalized, diff_status, read_status, summarize
 from .input_ctl import FocusLost, InputBlocked, InputController, StopRequested
 from .logs import get_logger
+from . import local_commands
 from .monitor import any_input_held
 from .model_adapter import Cost, ModelError, VisionAdapter, create_adapter, user_content
 from .pricing import DailyBudget, estimate_upper_bound, TOKENHARBOR_FLASH, TOKENHARBOR_FREE
@@ -360,6 +361,12 @@ class Agent:
         skills: list[Skill] | None = None,
     ):
         self.config = config or Config()
+        self.search_subject = None
+        self.last_scene_brief = ""
+        self.last_scene_path = None
+        self.scene_status_file = None
+        self.slow_build = False
+        self.building_scene = False
         self.cb: Callbacks = callbacks or Callbacks()
         self._injected_adapter = adapter
         self.adapter: VisionAdapter | None = adapter
@@ -452,6 +459,7 @@ class Agent:
         self._typing_hold = False
         self._ptt_hold = False
         self._version_warned = False
+        self._asked_confirmations = set()
         self._typing_event = threading.Event()
         try:
             self.controller.user_hold = self._typing_event
@@ -602,6 +610,7 @@ class Agent:
         self._issue = None
         self._recoveries = 0
         self._fallback_used = False
+        self._asked_confirmations = set()
         self._failure.reset()
         self._record_count = 0
         self._last_props_click = None
@@ -696,19 +705,19 @@ class Agent:
             self._wake.set()
 
     def _queue_user(self, text: str) -> None:
-        self.end_typing_hold()
-        self.end_ptt_hold()
         self._record_request(text)
         self._add_active_correction(text)
         with self._lock:
             self._pending_user.append(text)
             self._correction_event.set()
+            self.end_typing_hold()
+            self.end_ptt_hold()
             self._wake.set()
             if self.state == "paused":
                 # A correction while paused resumes into a fresh plan.
                 self._pause_flag.clear()
                 self._resume.set()
-            elif self.state in ("running", "awaiting_confirm"):
+            if self.state in ("running", "awaiting_confirm", "paused"):
                 # Cancel an in-flight model stream; actions stop at the next safe point.
                 if self._streaming and self._loop is not None:
                     try:
@@ -728,12 +737,23 @@ class Agent:
             return
         self._transcript("user", text)
         low = text.lower().strip(" .!?")
+        from .scene_brain import strip_intro
+        pace = strip_intro(low)
+        if pace in ("slow down", "go slower", "speed up", "go faster", "normal speed"):
+            self.slow_build = pace in ("slow down", "go slower")
+            self._transcript("system", "Live builds at slow speed." if self.slow_build else "Live builds at full speed.")
+            return
         # Local control words are handled WITHOUT a model call.
         if is_stop_command(text):
             self.stop("user said stop")
             return
         if low in ("pause", "hold", "hold on", "wait a moment", "pause please"):
-            if self.state == "running":
+            if self.state == "paused":
+                self._pause_gen += 1
+                self._manual_pause = True
+                self._takeover_pause = False
+                self._resume.clear()
+            elif self.state == "running":
                 self.pause("user said pause")
             elif self.state in ("idle", "done", "stopped", "error"):
                 self._transcript("system", "Nothing is running.")
@@ -752,7 +772,9 @@ class Agent:
                 except Exception:
                     pass
                 return
-        if self.state == "waiting_input" and _looks_like_new_task(text, self.question or ""):
+        from . import references
+        browser_command = references.selection(pace) is not None or references.query(pace)
+        if self.state == "waiting_input" and (browser_command or _looks_like_new_task(text, self.question or "")):
             # A model question (e.g. "What would you like me to do?") must not trap
             # later commands in the old session: end it and start the new task.
             old = self._thread
@@ -979,7 +1001,8 @@ class Agent:
         """Block while Paused. Returns True when the screen changed during the pause."""
         if not self._pause_flag.is_set():
             return False
-        self._set_state("paused", "Paused — press Resume (or say resume) to continue.")
+        if self.state != "paused":
+            self._set_state("paused", "Paused. Press Resume or say resume to continue.")
         auto = self._takeover_pause and not self._resume_by_user
         before_status = None
         if auto:
@@ -1067,7 +1090,9 @@ class Agent:
         deadline = time.monotonic() + max_wait
         while True:
             self._raise_if_stop()
-            s = read_status(pid=win.pid, max_age_s=1.5)
+            s = read_status(pid=win.pid, max_age_s=1.5, path=self.scene_status_file) if self.scene_status_file else None
+            if s is None:
+                s = read_status(pid=win.pid, max_age_s=1.5)
             if s is None:
                 return None
             ts = float(s.get("timestamp", 0))
@@ -1137,7 +1162,7 @@ class Agent:
         import os
 
         extra = ["--python", str(HELPER_SCRIPT)] if self.config.helper_enabled and HELPER_SCRIPT.is_file() else []
-        env = dict(os.environ)
+        env = {k:v for k,v in os.environ.items() if not k.upper().endswith("API_KEY")}
         env["BLENDVOICE_STATUS_FILE"] = str(self.config.status_file)
         try:
             pid = launch_blender(exe, extra_args=extra, env=env)
@@ -1259,6 +1284,30 @@ class Agent:
         else:
             self._finish("error", f"Stopped after an error: {type(exc).__name__}: {exc}")
 
+    async def _build_scene(self, offline):
+        from .scenes import build
+        self.building_scene = True
+        brief = self.task
+        if self.last_scene_brief and re.match(r"^(?:add|change|remove|replace|more|less|put|make it|use)\b", brief, re.I):
+            brief = self.last_scene_brief + "\nRevision: " + brief
+        try:
+            while True:
+                try:
+                    self._raise_if_control()
+                    self.final_summary = await build(self, brief, offline)
+                    self._finish("done", self.final_summary)
+                    return
+                except CorrectionRequested:
+                    additions = self._drain_user()
+                    brief += "\nRevision: " + " ".join(additions)
+                    self._resume.clear()
+                    self._set_state("running", "Replanning with your correction")
+                except ValueError as exc:
+                    self._finish("error", str(exc))
+                    return
+        finally:
+            self.building_scene = False
+
     async def _run_session(self) -> None:
         self._loop = asyncio.get_running_loop()
         self.max_turns = self.config.max_turns
@@ -1269,13 +1318,53 @@ class Agent:
         else:
             self.adapter = create_adapter(self.config)
         try:
-            if self.adapter is None or not getattr(self.adapter, "_key", "x"):
-                self._finish(
-                    "error",
-                    "No API key. Set BLENDVOICE_API_KEY (Token Harbor default) in your environment and start BlendVoice again.",
-                )
+            offline = self.adapter is None or not getattr(self.adapter, "_key", "x")
+            command = local_commands.parse(self.task)
+            if not inject and self.config.scene_mode:
+                from . import references, scene_brain
+                from .scenes import wanted
+                request = scene_brain.strip_intro(self.task)
+                if references.selection(request) is not None:
+                    await self._build_scene(offline)
+                    return
+                subject = references.query(request)
+                if subject:
+                    try:
+                        self._raise_if_stop()
+                        references.search(subject)
+                    except (ValueError, OSError) as exc:
+                        self._finish("error", str(exc))
+                        return
+                    self.search_subject = subject
+                    self._finish("done", "Google Images opened. Say open the first image or choose another visible number.")
+                    return
+                from .scene_memory import edit_for
+                revise = self.last_scene_brief and re.match(
+                    r"^(?:add|change|remove|replace|more|less|put|make it|use)\b", self.task, re.I)
+                if (self.config.resume_scene or (self.last_scene_path and edit_for(self.task))
+                        or (self.config.reference and not (command and command.kind == "help"))
+                        or (wanted(self.task) and (not command or command.kind in ("house","simple house")))
+                        or (revise and not command)):
+                    await self._build_scene(offline)
+                    return
+            if command and not inject and (offline or command.kind in {"help", "simple house"} or
+                    (command.kind != "house" and self.config.helper_enabled and
+                     (self._window() is None or self._fresh_status(0.2)))):
+                try:
+                    self.final_summary = local_commands.run_local(self, command)
+                    self._raise_if_control()
+                    self._finish("done", self.final_summary)
+                except CorrectionRequested:
+                    self._finish("stopped", "Local command interrupted. Check the selection and repeat your new request.")
+                except ValueError as exc:
+                    self._finish("error", str(exc))
+                return
+            if offline:
+                self._finish("error", "Open-ended tasks need BLENDVOICE_API_KEY. " + local_commands.HELP)
                 return
             self.history = [{"role": "user", "text": f"USER TASK: {self.task}\n{self._pinned_goal_text()}", "jpeg": None}]
+            last_progress = 0
+            seen_scenes = set()
             feedback: list[str] = []
             user_lines: list[str] = []
             while True:
@@ -1287,11 +1376,11 @@ class Agent:
                         user_lines.extend("USER CORRECTION: " + ln for ln in lines)
                         feedback.append("The user sent a correction; any remaining planned actions were cancelled at a safe point.")
                         self._verify_summary = None
-                    if self.turn >= self.max_turns and self._verify_summary is None:
-                        raise RunStopped(
-                            "stopped",
-                            f"Reached the {self.max_turns}-turn limit without a verified done. Last notes: " + (" | ".join(feedback[-3:]) or "none"),
-                        )
+                    if self._verify_summary is None:
+                        if self.max_turns and self.turn >= self.max_turns:
+                            raise RunStopped("stopped", f"Reached your configured {self.max_turns}-turn limit.")
+                        if self.turn - last_progress >= 10:
+                            raise RunStopped("stopped", "No new scene changes verified in 10 steps. Stopped to avoid repeating actions.")
                     # ---- Blender must exist
                     win = self._window()
                     if win is None or win.minimized or win.client_size[0] < 200:
@@ -1304,7 +1393,8 @@ class Agent:
                             win = self._window()
                             if win is None or win.minimized:
                                 raise RunStopped("error", f"Blender is not available: {msg}")
-                    self._warn_window_version(win)
+                    if not inject and self._warn_window_version(win):
+                        raise RunStopped("stopped","Manual commands require Blender 2.79. Choose a saved scene edit for 4.5.")
                     # ---- pause before planning
                     if self._pause_flag.is_set():
                         changed = self._pause_gate()
@@ -1344,7 +1434,7 @@ class Agent:
                         )
                         obs = observation_text(
                             task=self.task,
-                            turn=min(self.turn + 1, self.max_turns),
+                            turn=self.turn + 1,
                             max_turns=self.max_turns,
                             helper_summary=helper_txt,
                             feedback=feedback,
@@ -1441,7 +1531,8 @@ class Agent:
                     if not ok:
                         raise RunStopped("stopped", why)
                     self.turn += 1
-                    self._set_state("running", f"Thinking… turn {self.turn}/{self.max_turns}")
+                    suffix = f" of {self.max_turns}" if self.max_turns else ""
+                    self._set_state("running", f"Checking Blender · step {self.turn}{suffix}")
                     try:
                         self.cb.on_turn(self.turn, self.max_turns)
                     except Exception:
@@ -1640,6 +1731,12 @@ class Agent:
                         pixel_changed = frame_changed(frame.img, self._frame.img, fraction=0.0012)
                         if not pixel_changed:
                             nochange_now = True
+                    if self._batch_fact_changed and not self._batch_view_only and self._batch_input_sent:
+                        if self._scene_fp is not None and self._scene_fp not in seen_scenes:
+                            seen_scenes.add(self._scene_fp)
+                            last_progress = self.turn
+                    elif self._last_helper_stale and pixel_changed and not self._batch_view_only:
+                        last_progress = self.turn
                     if not nochange_now and (self._batch_fact_changed or pixel_changed):
                         self._failure.reset()  # verified progress resets the failure count
                     if nochange_now:
@@ -2214,11 +2311,18 @@ class Agent:
             pass
         self._event("backup", source=path, backup=str(dest), dirty=status.get("is_dirty"))
 
+    def _guard_repeat_confirmation(self, decision):
+        question = decision.question or decision.reason
+        if question in self._asked_confirmations:
+            raise RunStopped("stopped", "The same protected action was requested twice. No further input sent.")
+        self._asked_confirmations.add(question)
+
     def _safety_confirm(self, decision, action: Action) -> None:
         if decision.blocked:
             raise SafetyAbort(f"BLOCKED by the safety gate: {decision.reason} No input was sent.")
         if not decision.needs_confirmation:
             return
+        self._guard_repeat_confirmation(decision)
         self._set_state("awaiting_confirm", decision.question or decision.reason)
         self._event("confirm_request", reason=decision.reason, question=decision.question)
         try:
@@ -2307,6 +2411,7 @@ class Agent:
         )
 
     def _execute_batch(self, actions: list[Action], frame: Frame, verifying: bool = False) -> Action | None:
+        self._completed_inputs = 0
         self._batch_feedback = []
         self._batch_had_change = False
         self._batch_fact_changed = False
@@ -2428,6 +2533,7 @@ class Agent:
                     raise RunStopped("stopped", note.message)
                 break
             if decision.needs_confirmation:
+                self._guard_repeat_confirmation(decision)
                 self._set_state("awaiting_confirm", decision.question or decision.reason)
                 self._event("confirm_request", reason=decision.reason, question=decision.question)
                 try:
@@ -2502,6 +2608,8 @@ class Agent:
                 if note.level >= 2:
                     self._issue = f"Input failed for {action.brief()}: {exc}. Nothing was sent."
                 break
+            if not msg or not msg.startswith("Paused mid-sequence"):
+                self._completed_inputs += 1
             self._batch_input_sent = True
             self._update_axis_pending(action)
             post_status = self._refresh_session_created(input_pending=True)

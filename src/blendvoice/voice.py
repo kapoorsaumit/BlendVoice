@@ -12,6 +12,7 @@ Output (optional, off by default): Windows SAPI voice through pywin32.
 from __future__ import annotations
 
 import queue
+import re
 import threading
 import time
 
@@ -98,7 +99,49 @@ class Recorder:
         return audio
 
     def cancel(self) -> None:
-        self.stop()
+        zero_audio(self.stop())
+
+    def drain(self) -> np.ndarray:
+        """Take pending samples while keeping the microphone open."""
+        with self._lock:
+            chunks, self._chunks = self._chunks, []
+        return np.concatenate(chunks).reshape(-1) if chunks else np.empty(0, dtype=np.float32)
+
+
+def addressed_command(text: str) -> str:
+    match = re.fullmatch(r"(?:hey[, ]+)?blender[,.:!? ]+(.+)", text.strip(), re.I)
+    return match[1].strip(" .!?") if match else ""
+
+
+class SpeechBuffer:
+    """Keep 300 ms of pre-roll and finish a request after 700 ms of quiet."""
+
+    def __init__(self):
+        self.samples = np.empty(0, dtype=np.float32)
+        self.voiced = self.quiet = 0
+
+    def clear(self):
+        zero_audio(self.samples)
+        self.__init__()
+
+    def feed(self, samples):
+        if not len(samples):
+            return None
+        self.samples = np.concatenate((self.samples, samples), dtype=np.float32)
+        if float(np.sqrt(np.mean(samples ** 2))) >= .012:
+            self.voiced += len(samples)
+            self.quiet = 0
+        else:
+            self.quiet += len(samples)
+        if not self.voiced:
+            self.samples = self.samples[-4800:]
+        elif self.quiet >= 11200 or len(self.samples) >= 20 * SAMPLE_RATE:
+            if self.voiced >= 3200 and self.quiet >= 11200:
+                audio = self.samples
+                self.__init__()
+                return audio
+            self.clear()
+        return None
 
 
 def audio_is_silent(audio: np.ndarray, min_seconds: float = 0.35, threshold: float = 0.006) -> bool:
@@ -147,7 +190,12 @@ class LocalWhisper:
                 kwargs = {"device": "cpu", "compute_type": self.compute_type}
                 if self.download_root:
                     kwargs["download_root"] = self.download_root
-                self._model = WhisperModel(self.model_name, **kwargs)
+                # Avoid network checks on every launch when the model is cached.
+                from huggingface_hub.errors import LocalEntryNotFoundError
+                try:
+                    self._model = WhisperModel(self.model_name, local_files_only=True, **kwargs)
+                except LocalEntryNotFoundError:
+                    self._model = WhisperModel(self.model_name, **kwargs)
                 self.load_seconds = time.monotonic() - t0
                 self.error = None
                 return True
@@ -170,6 +218,7 @@ class LocalWhisper:
                 condition_on_previous_text=False,
             )
             parts = [seg.text.strip() for seg in segments if seg.text and seg.text.strip()]
+            self.error = None
             self.last_transcribe_seconds = time.monotonic() - t0
             return " ".join(parts).strip()
         except Exception as exc:

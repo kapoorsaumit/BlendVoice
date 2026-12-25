@@ -1,4 +1,4 @@
-"""Runtime configuration. API keys are read from the environment only."""
+"""Runtime configuration. API keys come from the environment or a masked session field."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+MODERN_EXE = PACKAGE_ROOT / ".tools/blender/blender-4.5.18-windows-x64/blender.exe"
 SKILLS_DIR = PACKAGE_ROOT / "skills"
 HELPER_SCRIPT = PACKAGE_ROOT / "helper" / "blendvoice_helper.py"
 
@@ -46,7 +47,7 @@ class Config:
     base_url: str = field(default_factory=_default_base_url)
     adapter: str = field(default_factory=lambda: os.environ.get("BLENDVOICE_ADAPTER", "deepseek"))
     daily_cap_usd: float = field(default_factory=lambda: _env_float("BLENDVOICE_DAILY_CAP", 1.0))
-    max_turns: int = field(default_factory=lambda: _env_int("BLENDVOICE_MAX_TURNS", 40))
+    max_turns: int = field(default_factory=lambda: max(0, _env_int("BLENDVOICE_MAX_TURNS", 0)))
     fast_mode: bool = field(default_factory=lambda: _env_flag("BLENDVOICE_FAST"))
     max_images_in_context: int = field(default_factory=lambda: 1 if _env_flag("BLENDVOICE_FAST") else 2)
     # Per-turn prompt size = the main driver of live model latency: keep it lean.
@@ -66,7 +67,18 @@ class Config:
     confirm_destructive: bool = True
     store_audio: bool = False  # audio is never kept after transcription
 
+    reference: Path | None = None
+    share_reference: bool = False
+    no_open: bool = False
+    scene_dir: Path = field(default_factory=lambda: Path(os.getenv("BLENDVOICE_SCENE_DIR", PACKAGE_ROOT / "scene-output")).resolve())
+    scene_mode: bool = True
+    engine: str = field(default_factory=lambda: os.getenv("BLENDVOICE_ENGINE","auto"))
+    resume_scene: bool = False
+    session_key: str = field(default="", repr=False)
+
     def api_key(self) -> str | None:
+        if self.session_key:
+            return self.session_key
         for name in ("DEEPSEEK_API_KEY", "BLENDVOICE_API_KEY"):
             value = os.environ.get(name, "").strip()
             if value:

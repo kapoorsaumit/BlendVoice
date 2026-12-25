@@ -79,7 +79,8 @@ def observation_text(
     lines.append(f"USER TASK: {task}")
     if pinned_goal:
         lines.append(pinned_goal)
-    lines.append(f"TURN {turn} of {max_turns}. This screenshot is the CURRENT Blender window ({window_line or 'visible frame'}).")
+    counter = f"{turn} of {max_turns}" if max_turns else str(turn)
+    lines.append(f"TURN {counter}. This screenshot is the CURRENT Blender window ({window_line or 'visible frame'}).")
     if helper_summary:
         lines.append(helper_summary)
     if session_context:

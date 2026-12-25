@@ -2430,3 +2430,76 @@ def test_stream_requires_key():
             loop.run_until_complete(go())
     finally:
         loop.close()
+
+# Local command and speech regressions. These never inject real input.
+@pytest.mark.parametrize("phrase,keys", [
+    ("Move it up two.", "gz2"),
+    ("move it left 1.35", "gx-1.35"),
+    ("scale it by 2", "s2"),
+    ("rotate it around the z axis by 45 degrees", "rz45"),
+])
+def test_local_transform(phrase, keys):
+    from blendvoice.local_commands import parse, transform
+    assert [k["key"] for k in transform(parse(phrase)).args["keys"]] == [*keys, "return"]
+
+
+@pytest.mark.parametrize("text", ["don't add a cube", "add a cube then delete it", "move it",
+                                  "rotate 50", "scale 0", "move up -3", "add a red cube"])
+def test_local_never_executes_partial_requests(text):
+    from blendvoice.local_commands import parse
+    assert parse(text) is None
+
+
+def test_hands_free_endpoint_and_wake_word():
+    import numpy as np
+    from blendvoice.voice import SpeechBuffer, addressed_command
+    from blendvoice.local_commands import parse
+
+    assert not addressed_command("I use Blender, add a cube")
+    assert not addressed_command("Blenderized text")
+    assert parse(addressed_command("Hey, Blender, add a cube.")).kind == "cube"
+    buffer = SpeechBuffer()
+    quiet = np.zeros(1600)
+    for _ in range(40):
+        assert buffer.feed(quiet) is None
+    assert len(buffer.samples) <= 4800
+    for _ in range(5):
+        assert buffer.feed(quiet + .1) is None
+    for _ in range(6):
+        assert buffer.feed(quiet) is None
+    assert buffer.feed(quiet).dtype == np.float32
+    assert not len(buffer.samples)
+
+
+def test_local_verifies_result_and_fails_closed():
+    from unittest.mock import Mock
+    from blendvoice.local_commands import run_local, parse
+    agent = Mock()
+    agent._completed_inputs = 1
+    agent._fresh_status.return_value = None
+    with pytest.raises(ValueError, match="helper"):
+        run_local(agent, parse("add a cube"))
+    agent._execute_batch.assert_not_called()
+    status = dict(blender_version="2.79", mode="OBJECT", window_size=[800, 600],
+                  areas=[dict(type="VIEW_3D", x=0, y=0, width=600, height=500)],
+                  selected_count=1, active_object=dict(name="Cube", selected=True, location=[0, 0, 0]))
+    agent._fresh_status.return_value = status
+    with pytest.raises(ValueError, match="verify location"):
+        run_local(agent, parse("move up two"))
+    after = dict(status, active_object=dict(status["active_object"], location=[0, 0, 2]))
+    agent._fresh_status.side_effect = [status, status, after]
+    assert "Cube" in run_local(agent, parse("move up two"))
+
+
+def test_spoken_pause_stays_paused_after_transcription():
+    from blendvoice.agent import Agent
+    from blendvoice.config import Config
+    from unittest.mock import Mock
+    agent = Agent(Config(), controller=Mock())
+    agent.state = "running"
+    agent.begin_ptt_hold()
+    agent.submit_text("pause")
+    agent.end_ptt_hold()
+    assert agent._pause_flag.is_set() and not agent._resume.is_set()
+    agent.submit_text("resume")
+    assert agent._resume.is_set()

@@ -299,6 +299,10 @@ def create_adapter(config: Config) -> VisionAdapter:
         # Token Harbor or another custom gateway: accept either key variable.
         key = os.environ.get("BLENDVOICE_API_KEY") or os.environ.get("DEEPSEEK_API_KEY")
         result = DeepSeekAdapter(config.model, key, base)
+    if config.session_key:
+        if host != "tokenharbor.ai" or urlsplit(base).scheme != "https":
+            raise ValueError("Session keys require https://tokenharbor.ai")
+        result._key = config.session_key
     if is_tokenharbor:
         # Token Harbor catalog: deepseek-v4.1-flash:free runs on the account's
         # free allowance (0). The paid deepseek-v4.1-flash-1214 (and -fast /

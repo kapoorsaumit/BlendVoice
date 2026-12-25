@@ -351,9 +351,9 @@ def _printwindow_image(hwnd: int, width: int, height: int, flag: int = 2):
             "RGB", (info["bmWidth"], info["bmHeight"]), bits, "raw", "BGRX", 0, 1
         ).copy()
     finally:
-        win32gui.DeleteObject(bitmap.GetHandle())
         save_dc.DeleteDC()
-        mfc_dc.DeleteDC()
+        win32gui.DeleteObject(bitmap.GetHandle())
+        # GetWindowDC is borrowed. Only the compatible DC uses DeleteDC.
         win32gui.ReleaseDC(hwnd, hwnd_dc)
 
 

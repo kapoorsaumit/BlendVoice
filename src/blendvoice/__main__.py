@@ -88,7 +88,7 @@ class ConsoleCallbacks(Callbacks):
     def on_turn(self, turn: int, max_turns: int) -> None:
         if self.for_ui:
             return
-        self._p(f"--- turn {turn}/{max_turns} ---")
+        self._p(f"--- step {turn}/{max_turns} ---" if max_turns else f"--- step {turn} ---")
 
 
 def run_console(config: Config, task: str, console: bool = False, speak: bool = False, record: bool = False) -> int:
@@ -164,6 +164,15 @@ def run_check(config: Config) -> int:
         print(f"fallback model: {config.fallback_model or '(none; set BLENDVOICE_FALLBACK_MODEL to auto-switch on HTTP 402/429)'}")
     except Exception as exc:
         print(f"resolved model: error {exc}")
+    from .scene_brain import ROOT
+    for name in ("text_model_quantized.onnx", "vision_model_quantized.onnx", "tokenizer.json", "model_quantized.onnx"):
+        print(f"{name}: {'installed' if (ROOT/name).is_file() else 'missing (python scripts/install_scene_models.py)'}")
+    from . import mini
+    from .config import MODERN_EXE
+    print("Portable Blender 4.5:", MODERN_EXE.is_file(), "engine:",config.engine)
+    print("Local Qwen:",mini.available(),"SegFormer:",(ROOT/"segment.onnx").is_file())
+    print("Outdoor assets:",len(list((ROOT/"outdoors").glob("*/asset.json"))))
+    print(f"scene output: {config.scene_dir}")
     print(f"push-to-talk: {config.ptt_key}")
     print(f"speed profile: {'FAST (1 screenshot, 1 skill, small history)' if config.fast_mode else 'default (2 screenshots, 2 skills, 6k history)'} | skills<= {config.skill_budget_chars} chars | history<= {config.history_budget_chars} chars")
     try:
@@ -175,7 +184,7 @@ def run_check(config: Config) -> int:
     key = config.api_key()
     print(f"DEEPSEEK_API_KEY present: {bool(os.environ.get('DEEPSEEK_API_KEY'))}; key source: {config.key_source() or 'none'}")
     if not key:
-        print("  -> no key: set BLENDVOICE_API_KEY (Token Harbor default) or DEEPSEEK_API_KEY before starting a task.")
+        print("  -> local commands enabled. Try --text help. Set BLENDVOICE_API_KEY for open-ended tasks.")
     exe = discover_blender()
     print(f"blender: {exe or 'NOT FOUND (set BLENDVOICE_BLENDER_EXE)'}")
     try:
@@ -227,10 +236,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="blendvoice", description="Voice-and-screen agent that drives Blender 2.79 through visible input.")
     p.add_argument("--text", "-t", help="headless: run this request once (typed input path, no Tk bar)")
     p.add_argument("--console", action="store_true", help="with --text: keep reading answers/corrections from stdin")
+    p.add_argument("--reference", type=Path, help="Local PNG or JPEG to reconstruct")
+    p.add_argument("--share-reference", action="store_true", help="Send a resized reference to the configured planner")
+    p.add_argument("--no-open", action="store_true", help="Save scene and preview without opening a new window")
+    p.add_argument("--engine", choices=["auto","modern","legacy"], help="New scene renderer")
+    p.add_argument("--resume-scene",action="store_true",help="Edit a copy of the latest saved scene")
+    p.add_argument("--manual", action="store_true", help="Use the legacy visible input workflow for builds")
     p.add_argument("--check", action="store_true", help="print environment diagnostics and exit")
     p.add_argument("--speak", action="store_true", help="speak replies (Windows SAPI); default off")
     p.add_argument("--record", action="store_true", help="with --text: save screenshots and events under ~/.blendvoice/runs")
-    p.add_argument("--max-turns", type=int, default=None, help="model turn limit (default 40)")
+    p.add_argument("--max-turns", type=int, default=None, help="optional hard model turn limit (default uses progress checks)")
     p.add_argument("--cap", type=float, default=None, help="daily spending cap in USD (default 1.00)")
     p.add_argument("--model", default=None, help="vision model id (default deepseek-flash)")
     p.add_argument("--adapter", default=None, choices=["deepseek", "generic"], help="model adapter")
@@ -290,7 +305,11 @@ def run_bridge(config: Config) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     _apply_env_args(args)
-    config = Config()
+    config = Config(reference=args.reference, share_reference=args.share_reference,
+                    no_open=args.no_open, scene_mode=not args.manual)
+    config.resume_scene = args.resume_scene
+    if args.engine:
+        config.engine = args.engine
     try:
         from .logs import setup_logging
 
